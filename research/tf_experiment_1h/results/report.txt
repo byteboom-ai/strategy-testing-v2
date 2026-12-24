@@ -1,0 +1,91 @@
+Window: 2026-06-23 00:00:00+00:00 -> data end 2026-12-21 08:00:00+00:00   capital 1000 per strategy   fee 0.05% slippage 0.02%  SL 1.5xATR TP 3.0xATR  hold 4.0-24.0h
+
+CHECK 1 - reproduce results/summary.csv (existing 1d/4h versions, same engine, extended 1h exec history)
+  S1  final/trades/win%/fees/maxDD  mine (951.0, 84, 44, 42.0, 13)  existing (951.0, 84.0, 44.0, 42.0, 13.0)  -> MATCH
+  S2  final/trades/win%/fees/maxDD  mine (652.0, 53, 45, 46.0, 43)  existing (652.0, 53.0, 45.0, 46.0, 43.0)  -> MATCH
+  S3  final/trades/win%/fees/maxDD  mine (604.0, 184, 46, 162.0, 52)  existing (604.0, 184.0, 46.0, 162.0, 52.0)  -> MATCH
+  S6  final/trades/win%/fees/maxDD  mine (1097.0, 141, 52, 154.0, 14)  existing (1097.0, 141.0, 52.0, 154.0, 14.0)  -> MATCH
+  S7  final/trades/win%/fees/maxDD  mine (1028.0, 15, 47, 17.0, 17)  existing (1028.0, 15.0, 47.0, 17.0, 17.0)  -> MATCH
+  S8  final/trades/win%/fees/maxDD  mine (594.0, 105, 48, 92.0, 47)  existing (594.0, 105.0, 48.0, 92.0, 47.0)  -> MATCH
+  S9  final/trades/win%/fees/maxDD  mine (526.0, 776, 42, 239.0, 64)  existing (526.0, 776.0, 42.0, 239.0, 64.0)  -> MATCH
+  S10 final/trades/win%/fees/maxDD  mine (947.0, 115, 47, 55.0, 8)  existing (947.0, 115.0, 47.0, 55.0, 8.0)  -> MATCH
+
+CHECK 2 - warm-up: hourly candles available before the test start vs. needed
+  S1  needs  4800  has  5443  -> OK
+  S2  needs   480  has  5443  -> OK
+  S3  needs   481  has  5443  -> OK
+  S6  needs   721  has  5443  -> OK
+  S10 needs  2879  has  5443  -> OK
+
+CHECK 3 - look-ahead test: signal on data cut at T == signal on all data at T (10 times per strategy)
+  S1  differences: 0 of 10  -> OK
+  S2  differences: 0 of 10  -> OK
+  S3  differences: 0 of 10  -> OK
+  S6  differences: 0 of 10  -> OK
+  S10 differences: 0 of 10  -> OK
+
+CHECK 4 - 1H-a stop width: ATR changes only when a daily (or 4h) candle has just closed; value = that candle's ATR
+  S1  change points off the close boundary: 0   spot check 2026-09-15 13:00:00+00:00: 2218.7689 vs ATR of candle 2026-09-14 00:00:00+00:00: 2218.7689
+  S6  change points off the close boundary: 0   spot check 2026-09-15 13:00:00+00:00: 770.1717 vs ATR of candle 2026-09-15 08:00:00+00:00: 770.1717
+
+====================================================================================================
+RESULTS PER STRATEGY (net_pnl and buy&hold in USDT on 1,000; hold_* = buy-and-hold net P/L over the same window)
+====================================================================================================
+
+S1 Trend following
+  variant  net_pnl  trades  open_at_end  win_rate  profit_factor  max_dd_pct  sl_exits  sl_pct  tp_exits  time_exits  signal_exits  avg_hold_h  fees  hold_btc  hold_eth  hold_coinset
+BASE (1d)    -49.4      84            0      44.0           0.85        12.7         3     3.6         0          80             1        23.4  42.2    -292.4    -137.6        -215.0
+     1H-a    -71.6      91            0      37.4           0.78        14.2         2     2.2         0          76            13        21.4  45.5    -292.4    -137.6        -215.0
+     1H-b   -163.5     217            0      34.6           0.74        17.8       129    59.4        53          29             6         8.9 102.1    -292.4    -137.6        -215.0
+
+S2 Mean reversion
+  variant  net_pnl  trades  open_at_end  win_rate  profit_factor  max_dd_pct  sl_exits  sl_pct  tp_exits  time_exits  signal_exits  avg_hold_h  fees  hold_btc  hold_eth  hold_coinset
+BASE (1d)   -348.1      53            1      45.3           0.57        43.2         6    11.3         0          47             0        22.9  46.1    -292.4    -137.6        -292.4
+     1H-a      0.0       0            0       0.0           0.00         0.0         0     0.0         0           0             0         0.0   0.0    -292.4    -137.6        -292.4
+     1H-b      0.0       0            0       0.0           0.00         0.0         0     0.0         0           0             0         0.0   0.0    -292.4    -137.6        -292.4
+
+S3 Volatility targeting
+  variant  net_pnl  trades  open_at_end  win_rate  profit_factor  max_dd_pct  sl_exits  sl_pct  tp_exits  time_exits  signal_exits  avg_hold_h  fees  hold_btc  hold_eth  hold_coinset
+BASE (1d)   -396.0     184            1      45.7           0.73        51.7        10     5.4         3         171             0        23.5 161.6    -292.4    -137.6        -292.4
+     1H-a   -350.2     184            1      45.7           0.76        48.1        10     5.4         3         171             0        23.5 162.6    -292.4    -137.6        -292.4
+     1H-b   -601.1     488            1      33.2           0.71        60.8       305    62.5       119          64             0         8.9 329.3    -292.4    -137.6        -292.4
+
+S6 Dual momentum
+  variant  net_pnl  trades  open_at_end  win_rate  profit_factor  max_dd_pct  sl_exits  sl_pct  tp_exits  time_exits  signal_exits  avg_hold_h  fees  hold_btc  hold_eth  hold_coinset
+BASE (4h)     96.6     141            0      51.8           1.09        14.4        43    30.5        15          76             7        18.3 154.3    -292.4    -137.6        -215.0
+     1H-a     44.2     144            0      50.7           1.04        15.5        43    29.9        14          76            11        18.0 152.4    -292.4    -137.6        -215.0
+     1H-b   -206.5     277            0      37.9           0.88        24.5       156    56.3        76          36             9         9.4 255.2    -292.4    -137.6        -215.0
+
+S7 On-chain value (MVRV)
+  variant  net_pnl  trades  open_at_end  win_rate  profit_factor  max_dd_pct  sl_exits  sl_pct  tp_exits  time_exits  signal_exits  avg_hold_h  fees  hold_btc  hold_eth  hold_coinset
+BASE (1d)     27.7      15            1      46.7           1.29        17.0         0     0.0         0          15             0        24.0  17.1    -292.4    -137.6        -292.4
+
+S8 Fear & Greed
+  variant  net_pnl  trades  open_at_end  win_rate  profit_factor  max_dd_pct  sl_exits  sl_pct  tp_exits  time_exits  signal_exits  avg_hold_h  fees  hold_btc  hold_eth  hold_coinset
+BASE (1d)   -406.4     105            1      47.6           0.64        46.8         7     6.7         2          95             1        23.2  91.8    -292.4    -137.6        -292.4
+
+S9 Top-3 coins (cross-sectional momentum)
+  variant  net_pnl  trades  open_at_end  win_rate  profit_factor  max_dd_pct  sl_exits  sl_pct  tp_exits  time_exits  signal_exits  avg_hold_h  fees  hold_btc  hold_eth  hold_coinset
+BASE (4h)   -474.0     776            2      41.8           0.84        63.7       254    32.7        74         348           100        16.9 238.6    -292.4    -137.6           NaN
+
+S10 Pairs trading
+  variant  net_pnl  trades  open_at_end  win_rate  profit_factor  max_dd_pct  sl_exits  sl_pct  tp_exits  time_exits  signal_exits  avg_hold_h  fees  hold_btc  hold_eth  hold_coinset
+BASE (1d)    -52.6     115            0      47.0           0.89         8.3         8     7.0         2         101             4        22.6  55.2    -292.4    -137.6        -215.0
+     1H-a    -54.0     113            0      46.9           0.89         8.5         7     6.2         2          98             6        22.6  54.4    -292.4    -137.6        -215.0
+     1H-b   -117.7     301            0      37.5           0.87        12.8       176    58.5        86          35             4         8.5 136.2    -292.4    -137.6        -215.0
+
+====================================================================================================
+COMBINED PORTFOLIOS (independent 1,000 USDT sleeves added together; hold_* on the whole capital, 50/50 BTC/ETH)
+====================================================================================================
+
+5 tested strategies (S1,S2,S3,S6,S10)
+variant  net_pnl  trades  open_at_end  win_rate  profit_factor  max_dd_pct  sl_exits  sl_pct  tp_exits  time_exits  signal_exits  avg_hold_h  fees  hold_btc  hold_eth  hold_coinset
+   BASE   -749.5     577            2      47.1           0.83        24.0        70    12.1        20         475            12        22.0 459.4   -1462.2    -688.0       -1075.1
+   1H-a   -431.6     532            1      45.9           0.87        16.4        62    11.7        19         421            30        21.5 414.8   -1462.2    -688.0       -1075.1
+   1H-b  -1088.9    1283            1      35.5           0.79        22.1       766    59.7       334         164            19         8.9 822.7   -1462.2    -688.0       -1075.1
+
+all 8 tradeable (S7,S8,S9 unchanged)
+variant  net_pnl  trades  open_at_end  win_rate  profit_factor  max_dd_pct  sl_exits  sl_pct  tp_exits  time_exits  signal_exits  avg_hold_h   fees  hold_btc  hold_eth  hold_coinset
+   BASE  -1602.1    1473            6      44.3           0.82        28.9       331    22.5        96         933           113        19.4  806.8   -2339.5   -1100.8       -1720.2
+   1H-a  -1284.3    1428            5      43.8           0.84        24.1       323    22.6        95         879           131        19.1  762.3   -2339.5   -1100.8       -1720.2
+   1H-b  -1941.6    2179            5      38.4           0.80        27.6      1027    47.1       410         622           120        12.5 1170.2   -2339.5   -1100.8       -1720.2

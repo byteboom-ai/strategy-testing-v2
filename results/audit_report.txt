@@ -1,0 +1,32 @@
+
+===== 4-24h rule =====
+[1] Trend following: 84 trades (84 completed, 0 incomplete)
+[2] Mean reversion: 54 trades (53 completed, 1 incomplete)
+[3] Volatility targeting: 185 trades (184 completed, 1 incomplete)
+[4] Funding carry: 0 trades (0 completed, 0 incomplete)
+[5] News trading: no trade file (SKIPPED)
+[6] Dual momentum: 141 trades (141 completed, 0 incomplete)
+[7] On-chain value (MVRV): 16 trades (15 completed, 1 incomplete)
+[8] Fear & Greed: 106 trades (105 completed, 1 incomplete)
+[9] Top-3 coins (cross-sectional momentum): 778 trades (776 completed, 2 incomplete)
+[10] Pairs trading: 115 trades (115 completed, 0 incomplete)
+
+===== UNRESTRICTED baseline (research only) =====
+[1] Trend following: 8 trades (8 completed, 0 incomplete)
+[2] Mean reversion: 10 trades (9 completed, 1 incomplete)
+[3] Volatility targeting: 21 trades (20 completed, 1 incomplete)
+[4] Funding carry: 0 trades (0 completed, 0 incomplete)
+[5] News trading: no trade file (SKIPPED)
+[6] Dual momentum: 52 trades (52 completed, 0 incomplete)
+[7] On-chain value (MVRV): 1 trades (0 completed, 1 incomplete)
+[8] Fear & Greed: 15 trades (14 completed, 1 incomplete)
+[9] Top-3 coins (cross-sectional momentum): 477 trades (475 completed, 2 incomplete)
+[10] Pairs trading: 21 trades (21 completed, 0 incomplete)
+
+===== Funding Carry: why no trades? =====
+  entry threshold: 7-day average funding >= 0.0300% per day
+  BTC: highest 7-day average in the test window = 0.0278% per day (days above threshold: 0 of 181)
+  ETH: highest 7-day average in the test window = 0.0276% per day (days above threshold: 0 of 181)
+
+===== RESULT =====
+0 problems: every figure reconciles with the trade records, equity curves and raw funding data.

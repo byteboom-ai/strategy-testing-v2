@@ -1,0 +1,167 @@
+# Strategy Lab: 10 crypto strategies, backtest, then Binance demo trading
+
+Steps 1-5 are done in this folder. Step 6 (live demo runner) comes next.
+
+**Current setup:** historical data comes from **Binance** (public API, no key). The backtest covers the **previous 6 months
+(180 days)**. **Strategy 5 (News Trading) is skipped** (no suitable news source), so 9 strategies run.
+
+## Run it (on your own computer, it needs internet)
+
+```bash
+pip install -r requirements.txt
+python scripts/download_data.py        # Step 1: Binance 1d/4h/1h candles, spot 1h (BTC/ETH), funding; Fear & Greed, MVRV -> data/
+python scripts/validate_data.py        # Step 1b: checks coverage, gaps, alignment, funding; says which strategies are READY
+python scripts/run_backtest.py         # Step 5: previous 6 months (180 days), strategies 1-4 and 6-10 -> results/
+python scripts/run_backtest.py --only 1,2,3,4
+python scripts/run_backtest.py --pct-stops --sl 0.02 --tp 0.04   # fixed % SL/TP instead of ATR
+```
+
+Code check without internet (fake data, results are meaningless):
+
+```bash
+STRAT_DATA_DIR=/tmp/synth python scripts/make_synthetic.py
+STRAT_DATA_DIR=/tmp/synth python -m pytest -q      # engine, 4-24h holding rule, funding carry, no look-ahead per strategy
+```
+
+## Where things are
+
+| Step | What | File |
+|---|---|---|
+| 1 | Data download and loading | `src/data_loader.py`, `scripts/download_data.py` |
+| 2 | Backtest engine: 1h execution, fees, slippage, SL/TP, 4-24h holding rule | `src/engine.py`, `src/carry_engine.py` (funding carry), `src/config.py` (`ExecConfig`) |
+| 3 | Strategies 1-4 | `src/strategies/s01..s04` |
+| 4 | Strategies 5-10 | `src/strategies/s05..s10` |
+| 5 | Backtest runner and results table | `scripts/run_backtest.py` -> `results/` |
+| 6 | Binance demo-trading runner (live dashboard is built; orders come next) | next |
+
+All SL/TP and holding-time settings live in `ExecConfig` in `src/config.py`.
+
+## The SL/TP and 4-24h holding rule
+
+Applies to every strategy that runs (all except the skipped News Trading), including Funding Carry.
+
+* **1h execution.** Every strategy keeps its own signal timeframe (1d or 4h) but trades are simulated on 1h
+  candles. A signal decided at the close of a signal candle is executed at the open of the first 1h candle after it.
+* **Minimum hold 4h.** A signal exit is only allowed 4 hours after the fill, and only if the exit signal
+  is still there at that moment (deferred exit). If the signal flips and reverts earlier, nothing happens.
+* **Stop-loss and take-profit are active immediately**, from the entry candle (1.5 x ATR / 3 x ATR of the signal
+  timeframe, or fixed % with `--pct-stops`). If both are inside one candle, the stop-loss counts first.
+* **Maximum hold 24h.** Anything still open 24h after the fill is closed at the close of that 1h candle
+  (`reason = time`). If the signal is still on, a new trade opens on the next candle (`reenter_after_time`).
+* **Incomplete trades.** A position still open when the data ends is closed as `end_of_data`, flagged
+  `incomplete=True`, and is outside the rule. It is counted separately and not in win rate or average hold time.
+* Trade files have `hold_hours` and `reason` (`signal`, `sl`, `tp`, `time`, `end_of_data`).
+
+### Funding Carry (strategy 4)
+
+Simulated hourly in `src/carry_engine.py` on the **real spot and perpetual prices** of each leg (spot candles
+are downloaded separately, `data/spot_<COIN>_1h.csv`). Funding is paid on the perp short at the real settlement
+timestamps, and only to a position that was already open before the settlement. Fees and slippage are paid on both
+legs, on entry and exit. SL/TP act on the combined P&L of the two legs (fractions `sl_pct` / `tp_pct` of one
+leg's notional, checked at open, high, low and close of each candle, assuming both legs make their extremes
+together). The position is delta-neutral, so these rarely trigger.
+
+Under the rule, carry is expected to **lose money**: closing and reopening both legs every day costs about 0.4%
+against about 0.03% a day of funding. The runner therefore prints a **separate research baseline table** with all
+strategies without holding limits (for carry: the old "hold while funding pays" version). It is for comparison only,
+not the manager's strategy.
+
+## Things to confirm with your manager
+
+1. **The rule is expensive for strategies that stay in the market.** Closing and reopening every 24h costs fees
+   and slippage. Ask whether 24h should really force a re-entry when the signal is still on.
+2. **Funding carry is bound by the rule too** and will probably show a loss (see above). Confirm that this is intended.
+3. **The table gives results, not rules.** The exact entry and exit rules are my standard versions
+   (see the docstring at the top of each strategy file). Ask whether the manager has specific ones.
+4. **News trading (5) is skipped** (see Data). To bring it back: provide a daily score (-1 to +1) in
+   `data/news_sentiment.csv` (columns `time,value`) and clear `skip_reason` in `s05_news.py`.
+5. **Pairs trading (10)** is ETH vs BTC. **Top-3 (9)** picks from 10 large coins, long only. Change in the files if the manager meant otherwise.
+6. The `first 4 are implemented` code may exist somewhere in the company. This folder does not depend on it.
+
+## Data
+
+| Data | Source | Notes |
+|---|---|---|
+| Perp 1d / 4h / 1h candles, 10 coins | Binance USD-M futures (ccxt, public) | 1000 candles per call, UTC-aligned |
+| Spot 1h candles, BTC and ETH | Binance spot | for the Funding Carry spot leg |
+| Funding rates, BTC and ETH | Binance USD-M, from `since` forward, 1000 per call | normally every 8h at 00:00, 08:00, 16:00 UTC |
+| Fear & Greed | alternative.me | full daily history |
+| MVRV | CoinMetrics community API | delayed one day in the strategy (no look-ahead) |
+| News sentiment | none | Strategy 5 is skipped |
+
+Default download sizes: 400 days of 1d/4h (warm-up for the 200-day average), 200 days of 1h and of funding
+(180-day test window plus margin). Run `python scripts/validate_data.py` after downloading and before any backtest.
+
+Binance is the only exchange used: historical data, live data and (next) demo trading, so backtest and demo trading share the same prices, funding and fees.
+
+Things to keep in mind:
+* Costs in `ExecConfig` (per side): Binance perpetual taker fee 0.05%, Binance spot taker fee 0.10% (Funding Carry spot leg only), slippage 0.02% (a simulation assumption, not measured). Funding Carry pays the perp fee + spot fee + slippage on both legs at entry and at exit. Funding history is downloaded for all 10 coins because the engine charges it on every perpetual trade.
+* **Strategy 5 (News Trading) is skipped.** The candidate repository `arturoolivera/CryptoNewsImpactAnalysis` was inspected and
+  rejected: about 3 weeks of data from early 2024, no license, and a strength score trained on market returns. The strategy
+  code is kept but switched off (`skip_reason`), the runner prints it as SKIPPED, and `validate_data.py` shows it as SKIPPED.
+* Binance settles funding every 8h for BTC and ETH, but some other contracts use 4h. Only BTC and ETH funding is used.
+
+## Not tested against the live exchange
+
+The Binance download functions are tested against a fake exchange only; they have not been run against Binance yet. `download_data.py` prints a `!!` line when the history it gets is shorter than requested.
+
+## Live monitoring dashboard (monitor mode: no orders)
+
+Real-time Binance **public** market data -> the nine strategies' signals -> paper positions that follow the 4-24h rule -> a
+simple dashboard. No API key is needed and **no orders are placed** in this version.
+
+    python scripts/run_live.py              # dashboard at http://127.0.0.1:8765
+    python scripts/run_live.py --once       # one cycle, text summary, no server
+
+The page shows only: account balance and total P&L; connection status (Binance market data, Binance demo);
+a BUY / SELL / HOLD table for the nine strategies; open trades (coin, entry, current price, P&L, time held); recent
+completed trades with profit or loss. Until a demo account is connected the balance is a **paper account**
+(9 x $1,000, with estimated fees and slippage as in the backtest).
+
+How it behaves
+* Candles are only re-downloaded when a new one has closed; signals only ever use closed candles. Prices refresh every 20 s.
+* Same rules as the backtest: stop-loss 1.5 x ATR and take-profit 3 x ATR active immediately; a signal exit only after 4 h and only
+  if the exit signal still exists; anything still open after 24 h is closed; after a time/SL/TP exit a new trade may open from the next hour.
+* One position per strategy and coin; one entry per strategy, coin, direction and hour (the key is stored, so repeated polls,
+  double signals and restarts cannot open the same trade twice). No new entries while data is stale or prices are missing.
+* State is saved atomically in `state/live_state.json` and reloaded on start; stop-loss, take-profit and the 24 h limit are
+  re-checked against the candles that closed while the app was off. A damaged state file is moved aside, never overwritten.
+* Network errors: short retries (1 s), the old data stays in use, the connection row shows "Delayed" or "Down", and the next poll tries again.
+* Starting a second copy fails because the port is already taken.
+
+Credentials: copy `.env.example` to `.env` (git-ignored) or set real environment variables
+(`BINANCE_DEMO_API_KEY`, `BINANCE_DEMO_API_SECRET`, plus the demo endpoint URLs). Keys are never shown on the page, never in the API response and are redacted from logs; the page
+only shows "API keys not set" or "keys found". The server has no endpoint that can trade or change settings.
+
+
+## Binance demo connection (read-only)
+The dashboard also reads the **Binance Demo** account balances (spot `https://demo-api.binance.com/api`, USD-M futures
+`https://demo-fapi.binance.com`). Set `BINANCE_TRADING_MODE=demo` plus the two key variables in `.env`. Only those demo hosts are
+accepted (production hosts are rejected, no fallback), only allow-listed read-only GET requests exist in the code, and this version
+cannot place or cancel orders, change positions or transfer funds. See `src/live/demo.py` and `tests/test_live_demo.py`.
+
+## Demo execution - dry run (Step 2)
+`EXECUTION_MODE=dryrun` builds and journals the orders that *would* be sent to Binance Demo futures (hedge mode, 1x), sized as
+futures equity / 9, checked against the exchange's symbol rules, with SL/TP and the 4-24h rules. **Nothing is sent**: `src/live/execution.py`
+contains no network code. Its records live in `state/demo_dryrun/` (separate from the paper state). `python scripts/dryrun_report.py`
+shows what would be sent right now.
+
+## Safety layer (emergency stop, loss protection, restart recovery)
+`src/live/safety.py`. A **halt** (file `state/HALT.json`) stops NEW demo entries; exits, SL/TP and the 4-24h rules keep working. It survives
+restarts and is cleared only by `python scripts/emergency_stop.py resume --yes`. Automatic halts: daily loss >= 2% of futures equity
+(`DAILY_LOSS_LIMIT`), free margin < 5%, demo account unreachable > 10 min, repeated order errors, or a reconciliation finding that needs
+a human. `emergency_stop.py halt|status|resume|flatten-plan` works even if the dashboard hangs. This version sends no orders, so
+`flatten-plan` only lists what a close-everything would need.
+
+## Demo order execution (built, OFF by default)
+`src/live/orders.py` (the only code that can send an order; strict validation), `src/live/executor.py` (entry -> SL/TP from the real fill ->
+exit, write-ahead journal, duplicate protection, restart recovery). Orders can only be sent when `EXECUTION_MODE=demo`,
+`BINANCE_TRADING_MODE=demo` and `python scripts/arm_execution.py arm --symbols BTCUSDT --yes` has been run (symbols and size caps).
+The first test is one minimum-size BTC trade: `python scripts/first_test_trade.py` (plan only) / `--yes-place-demo-order`.
+Emergency stop: `python scripts/emergency_stop.py halt|status|resume --yes|flatten-plan`.
+
+## Strategy results panel (display only)
+The dashboard has a "Strategy results" table: per strategy closed trades, win rate, net P&L after fees, average per trade, open trades,
+how trades closed (stop-loss / take-profit / signal / 24h limit), the backtest next to it, and a verdict that only appears after 10
+closed trades. Source: real demo fills when demo execution is on, otherwise the paper book. Manual test trades are excluded.
+Downloads: `/api/results.csv` and `/api/results.txt` (read-only). Code: `src/live/results.py`; it never writes trade records or sends orders.

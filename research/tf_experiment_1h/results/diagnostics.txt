@@ -1,0 +1,25 @@
+S2 Mean reversion - why 1H makes no trade (test window only)
+  1d (existing)  candles   181 | price below lower band:   11 | RSI<35:   48 | both:    9 | RSI min 11.3 max 86.0
+  1h (scaled)    candles  4353 | price below lower band:  414 | RSI<35:    0 | both:    0 | RSI min 39.7 max 63.9
+
+How noisy is a 6-month result? approximate standard error of total net P/L = sd(trade P/L) x sqrt(trades) (treats trades as independent)
+  S1  BASE  trades  84  mean  -0.59  sd  10.70  total    -49.4  approx. +/-  98.1
+  S1  1H-a  trades  91  mean  -0.79  sd   9.66  total    -71.6  approx. +/-  92.1
+  S1  1H-b  trades 217  mean  -0.75  sd   5.50  total   -163.5  approx. +/-  81.0
+  S3  BASE  trades 184  mean  -2.12  sd  19.08  total   -389.3  approx. +/- 258.8
+  S3  1H-a  trades 184  mean  -1.86  sd  18.58  total   -341.9  approx. +/- 252.0
+  S3  1H-b  trades 488  mean  -1.23  sd   7.66  total   -599.5  approx. +/- 169.3
+  S6  BASE  trades 141  mean  +0.69  sd  20.73  total    +96.6  approx. +/- 246.2
+  S6  1H-a  trades 144  mean  +0.31  sd  19.97  total    +44.2  approx. +/- 239.7
+  S6  1H-b  trades 277  mean  -0.75  sd  12.56  total   -206.5  approx. +/- 209.0
+  S10 BASE  trades 115  mean  -0.46  sd  11.28  total    -52.6  approx. +/- 121.0
+  S10 1H-a  trades 113  mean  -0.48  sd  11.31  total    -54.0  approx. +/- 120.3
+  S10 1H-b  trades 301  mean  -0.39  sd   6.05  total   -117.7  approx. +/- 105.0
+
+Entry timing: share of entries that did NOT happen at 00:00 UTC (in both versions, re-entries after a stop, target or 24h exit can fall on other hours)
+  S1  BASE  entries  84  not at 00:00 UTC:  29.8%
+  S1  1H-a  entries  91  not at 00:00 UTC:  59.3%
+  S3  BASE  entries 185  not at 00:00 UTC:  98.9%
+  S3  1H-a  entries 185  not at 00:00 UTC:  98.9%
+  S10 BASE  entries 115  not at 00:00 UTC:  27.0%
+  S10 1H-a  entries 113  not at 00:00 UTC: 100.0%

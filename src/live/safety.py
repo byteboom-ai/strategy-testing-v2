@@ -1,0 +1,284 @@
+"""Emergency stop, loss protection and restart recovery checks for demo execution.
+
+No orders are sent from here. A HALT only stops NEW entries (exits, SL/TP and the 4-24h rules keep working). The halt lives in
+one file (state/HALT.json) that is re-read every cycle, so:  the command-line tool works even if the dashboard hangs, a halt
+survives restarts, and only a deliberate `resume` command clears it.
+
+Automatic halts: daily loss >= limit (default 2% of futures equity), reconciliation finding that needs a human, repeated order
+errors, demo connection lost for too long, free margin too low.
+"""
+from __future__ import annotations
+
+import json
+import re
+import logging
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pandas as pd
+
+log = logging.getLogger("live.safety")
+
+HALT_FILE = "HALT.json"
+STATE_FILE = "safety_state.json"
+EVENT_FILE = "safety_events.json"
+OUR_PREFIXES = ("S-", "T-", "E-", "X-")        # the first client ids of orders this program creates (see execution.client_ids)
+OUR_ID = re.compile(r"^[ESTX]\d{0,3}-")          # ... and the later ones (exit retries X2-, restored protection S2-, ...)
+PROTECTIVE_ID = re.compile(r"^[ST]\d{0,3}-")
+ALERT_FILE = "safety_alerts.json"
+
+
+def _now() -> pd.Timestamp:
+    return pd.Timestamp.now(tz="UTC")
+
+
+def _write(path: Path, obj) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+    except Exception:  # noqa: BLE001  (a damaged file must not silently clear a halt: callers treat it as halted)
+        return None
+
+
+class SafetyGuard:
+    def __init__(self, state_dir: Path, loss_limit: float = 0.02, max_order_errors: int = 3, max_disconnect_s: float = 600.0,
+                 min_free_margin_ratio: float = 0.05, clock=None):
+        self.dir = Path(state_dir)
+        self.loss_limit, self.max_order_errors = loss_limit, max_order_errors
+        self.max_disconnect_s, self.min_free = max_disconnect_s, min_free_margin_ratio
+        self.clock = clock or _now
+        self.order_errors = 0
+        self.started = self.clock()
+        self.loss_today: float | None = None
+
+    # ------------------------------------------------------------------ halt file
+    @property
+    def halt_path(self) -> Path:
+        return self.dir / HALT_FILE
+
+    def halted(self) -> dict | None:
+        """The halt record, or None. A halt file that cannot be read counts as halted (fail safe)."""
+        if not self.halt_path.exists():
+            return None
+        h = _read(self.halt_path, None)
+        return h if isinstance(h, dict) else dict(reason="halt file unreadable (treated as halted)", source="system", time=None)
+
+    def halt(self, reason: str, source: str = "auto") -> bool:
+        """Create the halt (the FIRST reason is kept). Returns True if this call created it."""
+        if self.halt_path.exists():
+            return False
+        _write(self.halt_path, dict(reason=reason, source=source, time=self.clock().isoformat()))
+        self._event("halt", f"{source}: {reason}")
+        log.error("TRADING HALTED (%s): %s", source, reason)
+        return True
+
+    # ------------------------------------------------------------------ critical alerts (a position that needs attention NOW)
+    def critical(self, key: str, text: str) -> None:
+        """Raise (or refresh) a critical alert for one position and make sure trading is halted. Shown on the dashboard until cleared."""
+        self.halt(text, "exit-failed")                                    # no-op when a halt exists (the first reason is kept)
+        al = _read(self.dir / ALERT_FILE, {}) or {}
+        if (al.get(key) or {}).get("text") != text:
+            al[key] = dict(text=text, time=self.clock().isoformat())
+            _write(self.dir / ALERT_FILE, al)
+            self._event("CRITICAL", f"{key}: {text}")
+        log.critical("CRITICAL %s: %s", key, text)
+
+    def clear_critical(self, key: str) -> None:
+        al = _read(self.dir / ALERT_FILE, {}) or {}
+        if key in al:
+            al.pop(key)
+            _write(self.dir / ALERT_FILE, al)
+            self._event("alert-cleared", f"{key}: resolved (the halt itself stays until a person resumes)")
+
+    def alerts(self) -> dict:
+        return _read(self.dir / ALERT_FILE, {}) or {}
+
+    def resume(self, by: str = "manual") -> bool:
+        """Clear the halt. Today's loss baseline restarts from the next equity reading, so the same loss does not re-trigger."""
+        had = self.halt_path.exists()
+        if had:
+            self.halt_path.unlink()
+        st = _read(self.dir / STATE_FILE, {}) or {}
+        st.pop("day", None)
+        st.pop("start_equity", None)
+        _write(self.dir / STATE_FILE, st)
+        self.order_errors = 0
+        self._event("resume", f"{by}: halt cleared")
+        return had
+
+    def _event(self, kind: str, text: str) -> None:
+        ev = _read(self.dir / EVENT_FILE, []) or []
+        ev.append(dict(time=self.clock().isoformat(), kind=kind, text=text))
+        _write(self.dir / EVENT_FILE, ev[-300:])
+
+    # ------------------------------------------------------------------ automatic checks (each can only halt, never trade)
+    def check_equity(self, equity: float | None) -> None:
+        """Daily loss protection: halt when equity falls `loss_limit` below the first reading of the UTC day."""
+        if equity is None or equity <= 0:
+            self.loss_today = None
+            return
+        today = self.clock().strftime("%Y-%m-%d")
+        sp = self.dir / STATE_FILE
+        st = _read(sp, {}) or {}
+        if st.get("day") != today or not st.get("start_equity"):
+            st.update(day=today, start_equity=float(equity))
+            _write(sp, st)
+        start = float(st["start_equity"])
+        self.loss_today = (start - equity) / start
+        if self.loss_today >= self.loss_limit - 1e-12:
+            self.halt(f"daily loss {self.loss_today:.2%} reached the {self.loss_limit:.0%} limit "
+                      f"(equity {equity:,.2f} vs {start:,.2f} at start of day)", "loss-limit")
+
+    def check_margin(self, available: float | None, equity: float | None) -> None:
+        if available is None or not equity or equity <= 0:
+            return
+        if available / equity < self.min_free:
+            self.halt(f"free margin {available:,.2f} is below {self.min_free:.0%} of equity {equity:,.2f}", "margin")
+
+    def check_connection(self, last_ok_ts: float | None) -> None:
+        ref = last_ok_ts if last_ok_ts else self.started.timestamp()
+        gap = self.clock().timestamp() - ref
+        if gap > self.max_disconnect_s:
+            self.halt(f"demo account not reachable for {gap / 60:.0f} min", "connection")
+
+    def record_order_result(self, ok: bool) -> None:
+        self.order_errors = 0 if ok else self.order_errors + 1
+        if self.order_errors >= self.max_order_errors:
+            self.halt(f"{self.order_errors} order errors in a row", "order-errors")
+
+    def check_reconciliation(self, rec: "Reconciliation") -> None:
+        if rec.halt:
+            self.halt("reconciliation: " + "; ".join(f.text for f in rec.findings if f.severity == "halt")[:300], "reconcile")
+
+    # ------------------------------------------------------------------ for the dashboard
+    def view(self, rec: "Reconciliation | None" = None) -> dict:
+        st = _read(self.dir / STATE_FILE, {}) or {}
+        return dict(enabled=True, halted=self.halted(), loss_limit_pct=self.loss_limit * 100,
+                    start_equity=st.get("start_equity"), loss_today_pct=None if self.loss_today is None else round(self.loss_today * 100, 3),
+                    alerts=self.alerts(), reconcile=None if rec is None else rec.view())
+
+
+# ====================================================================== restart recovery: ledger vs exchange
+@dataclass
+class Finding:
+    kind: str
+    severity: str            # "info" | "warn" | "halt"
+    text: str
+    action: str = ""         # what the executor would do (the executor, not this module, carries it out)
+    data: dict = field(default_factory=dict)     # machine-readable details (position key, which protective order ...)
+
+
+@dataclass
+class Reconciliation:
+    findings: list = field(default_factory=list)
+    mode: str = ""
+    checked_at: str = ""
+
+    @property
+    def halt(self) -> bool:
+        return any(f.severity == "halt" for f in self.findings)
+
+    @property
+    def ok(self) -> bool:
+        return not any(f.severity in ("warn", "halt") for f in self.findings)
+
+    def view(self) -> dict:
+        return dict(ok=self.ok, halt=self.halt, mode=self.mode, checked_at=self.checked_at,
+                    findings=[dict(kind=f.kind, severity=f.severity, text=f.text, action=f.action) for f in self.findings])
+
+
+def reconcile(legs: dict, ex: dict, expect_on_exchange: bool, tolerance_steps: dict | None = None, now=None) -> Reconciliation:
+    """Compare the program's own legs with the exchange.
+
+    legs: position key -> dict(symbol, pside, qty (str/float), ids{S,T,E,X}); ex: dict(positions {(symbol, pside): qty},
+    algo [dict(clientAlgoId, symbol, positionSide)], open_orders [..]).
+    expect_on_exchange=False (dry run): the legs are hypothetical, so they are NOT compared; only unexpected exchange state is reported.
+    """
+    r = Reconciliation(mode="live comparison" if expect_on_exchange else "dry run: nothing is expected on the exchange",
+                       checked_at=(now or _now()).isoformat())
+    pos = {k: float(v) for k, v in ex.get("positions", {}).items() if abs(float(v)) > 0}
+    algo = {a.get("clientAlgoId"): a for a in ex.get("algo", []) if a.get("clientAlgoId")}
+    algo_other = [a for a in ex.get("algo", []) if not a.get("clientAlgoId")]
+    sev_pos = "halt" if expect_on_exchange else "warn"
+    if expect_on_exchange:
+        want: dict[tuple, float] = {}
+        for key, lg in legs.items():
+            k = (lg["symbol"], lg["pside"])
+            want[k] = want.get(k, 0.0) + float(lg["qty"])
+        tol = tolerance_steps or {}
+        for k in sorted(set(want) | set(pos)):
+            w, h = want.get(k, 0.0), pos.get(k, 0.0)
+            k_ = k
+            if w and not h:
+                r.findings.append(Finding("missing_position", "warn", f"{k[0]} {k[1]}: expected {w:g} but the exchange has none "
+                                          "(closed by its stop/take-profit while we were away?)", "look up the fills and record the exit",
+                                          {"symbol": k_[0], "pside": k_[1]}))
+            elif h and not w:
+                r.findings.append(Finding("orphan_position", "halt", f"{k[0]} {k[1]}: exchange holds {h:g} that this program did not open",
+                                          "none: a human decides (never auto-closed)"))
+            elif abs(w - h) > tol.get(k[0], 1e-9):
+                r.findings.append(Finding("quantity_mismatch", "halt", f"{k[0]} {k[1]}: expected {w:g}, exchange has {h:g}",
+                                          "none: a human decides"))
+        for key, lg in legs.items():
+            ids = lg["ids"]
+            if (lg["symbol"], lg["pside"]) not in pos:
+                continue
+            for tag, name in (("S", "stop-loss"), ("T", "take-profit")):
+                if ids[tag] not in algo:
+                    r.findings.append(Finding("missing_protection", "warn", f"{key} {lg['symbol']}: {name} order {ids[tag]} is not open",
+                                              f"re-create the {name} for {lg['qty']}", {"leg": key, "which": tag}))
+        mine = {i for lg in legs.values() for i in (lg["ids"]["S"], lg["ids"]["T"])}
+        for cid in algo:
+            if PROTECTIVE_ID.match(cid) and cid not in mine:
+                r.findings.append(Finding("orphan_protection", "warn", f"conditional order {cid} belongs to no open leg",
+                                          "cancel it (own prefix only)"))
+    else:
+        for (sym, side), q in sorted(pos.items()):
+            r.findings.append(Finding("unexpected_position", sev_pos, f"{sym} {side}: exchange holds {q:g} (dry run places no orders)"))
+        for cid in algo:
+            if OUR_ID.match(cid):
+                r.findings.append(Finding("unexpected_order", "warn", f"conditional order {cid} is open (dry run places no orders)"))
+    others = len(algo_other) + sum(1 for c in algo if not OUR_ID.match(c))
+    if others:
+        r.findings.append(Finding("foreign_orders", "info", f"{others} conditional order(s) not created by this program (ignored)"))
+    for o in ex.get("open_orders", []):
+        r.findings.append(Finding("open_order", "info" if not expect_on_exchange else "warn",
+                                  f"open order {o.get('clientOrderId', '?')} on {o.get('symbol', '?')}"))
+    return r
+
+
+def parse_exchange_state(position_risk: list, algo_orders: list, open_orders: list) -> dict:
+    """Tolerant parse of Binance responses (hedge mode: one row per symbol and positionSide)."""
+    pos = {}
+    for p in position_risk or []:
+        try:
+            q = abs(float(p.get("positionAmt", 0)))
+        except (TypeError, ValueError):
+            continue
+        if q > 0:
+            pos[(p.get("symbol"), p.get("positionSide", "BOTH"))] = q
+    algo = [dict(clientAlgoId=a.get("clientAlgoId"), symbol=a.get("symbol"), positionSide=a.get("positionSide")) for a in algo_orders or []]
+    oo = [dict(clientOrderId=o.get("clientOrderId"), symbol=o.get("symbol")) for o in open_orders or []]
+    return dict(positions=pos, algo=algo, open_orders=oo)
+
+
+def flatten_plan(ex: dict) -> list[dict]:
+    """The orders an emergency 'close everything' WOULD need (plan only; this version has no order-sending code)."""
+    plan = []
+    for a in ex.get("algo", []):
+        cid = a.get("clientAlgoId") or ""
+        if OUR_ID.match(cid):
+            plan.append(dict(action="cancel_conditional", symbol=a.get("symbol"), clientAlgoId=cid))
+    for (sym, side), q in sorted(ex.get("positions", {}).items()):
+        plan.append(dict(action="close_position_market", symbol=sym, side="SELL" if side == "LONG" else "BUY", positionSide=side,
+                         quantity=q))
+    return plan

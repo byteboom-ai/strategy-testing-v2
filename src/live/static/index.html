@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strategy Lab - Live</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2430; --mute:#6b7685; --line:#e4e7ec; --green:#177a3c; --red:#b3261e; --amber:#a15c00; --blue:#1f3a5f; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  .wrap { max-width:1040px; margin:0 auto; padding:24px 16px 48px; }
+  header { display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:8px; margin-bottom:18px; }
+  h1 { font-size:22px; margin:0; color:var(--blue); }
+  .sub { color:var(--mute); font-size:13px; }
+  h2 { font-size:15px; margin:0 0 10px; color:var(--blue); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:16px; }
+  .big { font-size:28px; font-weight:600; margin:2px 0; }
+  .label { color:var(--mute); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .small { color:var(--mute); font-size:13px; }
+  table { width:100%; border-collapse:collapse; }
+  th { text-align:left; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--mute); font-weight:600; padding:6px 8px; border-bottom:1px solid var(--line); }
+  td { padding:9px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  tr:last-child td { border-bottom:none; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .pos { color:var(--green); } .neg { color:var(--red); } .mute { color:var(--mute); }
+  .pill { display:inline-block; padding:2px 10px; border-radius:999px; font-size:12px; font-weight:600; }
+  .BUY { background:#e3f4ea; color:var(--green); } .SELL { background:#fbe7e5; color:var(--red); }
+  .HOLD { background:#eceff3; color:#445; } .MIXED { background:#fff1d9; color:var(--amber); } .NA { background:#eceff3; color:var(--mute); }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:8px; background:#b9c0ca; }
+  .connected .dot { background:#2e9e57; } .delayed .dot, .partial .dot { background:#e0a100; } .down .dot, .error .dot, .blocked .dot { background:#d33; }
+  .conn { display:flex; align-items:center; padding:7px 0; border-bottom:1px solid var(--line); }
+  .conn:last-child { border-bottom:none; }
+  .conn .nm { width:210px; font-weight:600; } .conn .st { width:140px; } 
+  .empty { color:var(--mute); padding:10px 0; }
+  .good { background:#e3f4ea; color:var(--green); } .bad { background:#fbe7e5; color:var(--red); } .early { background:#fff1d9; color:var(--amber); } .none { background:#eceff3; color:var(--mute); }
+  .banner { background:#fff1d9; border:1px solid #f0d9a8; color:#6b4400; border-radius:8px; padding:8px 12px; margin-bottom:14px; font-size:13px; }
+  .err { background:#fbe7e5; border-color:#f0b8b3; color:#7a1a14; }
+  @media (max-width:640px){ .conn { flex-wrap:wrap; } .conn .nm,.conn .st { width:auto; margin-right:12px; } td,th { padding:7px 4px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Strategy Lab - Live</h1>
+    <div class="sub"><span id="mode"></span> &nbsp;|&nbsp; updated <span id="updated">-</span></div>
+  </header>
+  <div id="banner"></div>
+
+  <div class="card">
+    <h2>Account</h2>
+    <div class="grid">
+      <div><div class="label">Balance</div><div class="big" id="balance">-</div><div class="small" id="acctlabel"></div></div>
+      <div><div class="label">Total P&amp;L</div><div class="big" id="pnl">-</div><div class="small" id="pnlsplit"></div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Strategy results <span class="small" id="resSource"></span></h2>
+    <div class="small" id="resTotals" style="margin-bottom:8px"></div>
+    <div style="overflow-x:auto"><table><thead><tr><th>#</th><th>Strategy</th><th class="num">Closed</th><th class="num">Win %</th><th class="num">Net P&amp;L</th><th class="num">Fees</th><th class="num">Per trade</th><th class="num">Open</th><th>Closed by</th><th>Backtest (6 mo)</th><th>Verdict</th></tr></thead><tbody id="results"></tbody></table></div>
+    <div class="small" style="margin-top:8px"><span id="resNote"></span> &nbsp; <a href="/api/results.csv">Download CSV</a> &nbsp;|&nbsp; <a href="/api/results.txt">Download report</a></div>
+  </div>
+
+  <div class="card">
+    <h2>Connections</h2>
+    <div id="conns"></div>
+  </div>
+
+  <div class="card" id="demoCard" hidden>
+    <h2>Binance demo account balances <span class="small">(read-only, virtual funds)</span></h2>
+    <div class="grid">
+      <div><div class="label">Spot demo</div><div id="spotBal"></div></div>
+      <div><div class="label">USD-M Futures demo</div><div id="futBal"></div></div>
+    </div>
+    <div class="small" id="demoChecked" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <h2>Strategy signals</h2>
+    <table><thead><tr><th>#</th><th>Strategy</th><th>Signal</th><th>Detail (real positions)</th><th>Eligible for a real Demo order?</th></tr></thead><tbody id="strats"></tbody></table>
+    <div class="small" id="skipped" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <h2>REAL open positions (Binance Demo)</h2>
+    <table><thead><tr><th>Coin</th><th>Strategy</th><th>Side</th><th class="num">Entry</th><th class="num">Current</th><th class="num">P&amp;L</th><th class="num">Held</th></tr></thead><tbody id="open"></tbody></table>
+  </div>
+
+  <div class="card" id="verifyCard" hidden>
+    <h2>Real order check <span class="small">(did Binance get the order, at what size and price, are SL/TP accepted, is it on the account)</span></h2>
+    <div style="overflow-x:auto"><table><thead><tr><th>Strategy</th><th>Coin</th><th class="num">Qty</th><th class="num">Entry</th><th>Entry order</th><th>Stop-loss</th><th>Take-profit</th><th>Binance account</th></tr></thead><tbody id="verify"></tbody></table></div>
+    <div class="small" id="xchg" style="margin-top:8px"></div>
+    <h2 style="margin-top:14px">Orders sent to Binance (newest first)</h2>
+    <div style="overflow-x:auto"><table><thead><tr><th>Time</th><th>Strategy</th><th>Coin</th><th>Kind</th><th>Status</th><th class="num">Qty</th><th class="num">Trigger</th><th>Binance id</th><th>Note</th></tr></thead><tbody id="orders"></tbody></table></div>
+  </div>
+
+  <div class="card" id="paperCard" hidden>
+    <h2>PAPER book <span class="small" id="paperLabel"></span></h2>
+    <table><thead><tr><th>Coin</th><th>Strategy</th><th>Side</th><th class="num">Entry</th><th class="num">Current</th><th class="num">P&amp;L</th><th class="num">Held</th></tr></thead><tbody id="paper"></tbody></table>
+  </div>
+
+  <div class="card">
+    <h2>Recent completed trades</h2>
+    <table><thead><tr><th>Closed</th><th>Coin</th><th>Strategy</th><th>Side</th><th class="num">Entry</th><th class="num">Exit</th><th class="num">P&amp;L</th><th>Why</th><th class="num">Held</th></tr></thead><tbody id="recent"></tbody></table>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const money = (v, sign) => v == null ? "-" : (sign && v > 0 ? "+" : "") + v.toLocaleString("en-US", {minimumFractionDigits:2, maximumFractionDigits:2});
+const price = v => v == null ? "-" : v >= 100 ? v.toLocaleString("en-US", {maximumFractionDigits:2}) : v.toLocaleString("en-US", {maximumFractionDigits:5});
+const cls = v => v == null ? "mute" : v > 0 ? "pos" : v < 0 ? "neg" : "";
+const REASON = {time:"24h limit", sl:"stop-loss", tp:"take-profit", signal:"signal"};
+
+function el(tag, text, className) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (className) e.className = className; return e; }
+function row(cells) {
+  const tr = document.createElement("tr");
+  for (const [text, c, node] of cells) { const td = el("td", node ? null : text, c); if (node) td.appendChild(node); tr.appendChild(td); }
+  return tr;
+}
+function fill(id, rows, emptyText, cols) {
+  const b = $(id); b.replaceChildren();
+  if (!rows.length) { const tr = document.createElement("tr"); const td = el("td", emptyText, "empty"); td.colSpan = cols; tr.appendChild(td); b.appendChild(tr); return; }
+  rows.forEach(r => b.appendChild(r));
+}
+function time(iso) { const d = new Date(iso); return d.toLocaleString("en-GB", {day:"2-digit", month:"short", hour:"2-digit", minute:"2-digit", hour12:false}); }
+
+const amt = v => v.toLocaleString("en-US", {maximumFractionDigits: v >= 1 ? 2 : 8});
+function balLines(box, v, empty, line) {
+  box.replaceChildren();
+  if (!v) { box.appendChild(el("div", "-", "mute")); return; }
+  if (!v.ok) { box.appendChild(el("div", "Not available: " + v.error, "small neg")); return; }
+  if (!v.balances.length) { box.appendChild(el("div", empty, "mute")); return; }
+  v.balances.slice(0, 12).forEach(b => box.appendChild(el("div", line(b))));
+  if (v.balances.length > 12) box.appendChild(el("div", "+ " + (v.balances.length - 12) + " more assets", "small"));
+}
+function renderDemo(d) {
+  $("demoCard").hidden = !d;
+  if (!d) return;
+  balLines($("spotBal"), d.spot, "No balances.", b => b.asset + "  " + amt(b.free) + (b.locked ? "  (locked " + amt(b.locked) + ")" : ""));
+  balLines($("futBal"), d.futures, "Connected, balance is 0 (the futures demo wallet has no funds).", b => b.asset === "USDT"
+    ? "USDT (trading balance)  wallet " + amt(b.wallet) + "  |  available " + amt(b.available) + "  |  unrealized " + money(b.unrealized, true)
+    : b.asset + "  " + amt(b.wallet) + "  (info only, not used for USDT contracts)");
+  $("demoChecked").textContent = d.checked_at ? "Last read " + time(new Date(d.checked_at * 1000).toISOString()) + (d.verified ? "  |  demo account verified" : "") : "Waiting for first read...";
+}
+
+function renderResults(r) {
+  if (!r) return;
+  $("resSource").textContent = "(" + r.source + ")";
+  const t = r.totals;
+  $("resTotals").textContent = "All strategies: " + t.trades + " closed trades, net " + money(t.net, true) + " USDT after fees (" + money(t.fees) + " fees); " + t.open + " open, open P&L " + money(t.open_pnl, true) + " USDT.";
+  fill("results", r.rows.map(x => {
+    const b = x.backtest, ex = x.exits;
+    const bt = !b ? "-" : !b.trades ? "no trades" : b.trades + " trades | " + b.win_rate + "% | " + money(b.net, true);
+    const closedBy = x.trades ? "SL " + ex.sl + " | TP " + ex.tp + " | signal " + ex.signal + " | 24h " + ex.time + (ex.other ? " | other " + ex.other : "") : "-";
+    const perTrade = x.avg_net == null ? "-" : money(x.avg_net, true) + (x.return_pct == null ? "" : " (" + (x.return_pct > 0 ? "+" : "") + x.return_pct.toFixed(2) + "%)");
+    return row([[x.sid, "mute"], [x.name], [x.trades + (x.unknown ? " (+" + x.unknown + " no P&L)" : ""), "num"], [x.win_rate == null ? "-" : x.win_rate.toFixed(0) + "%", "num"],
+      [x.trades ? money(x.net, true) : "-", "num " + (x.trades ? cls(x.net) : "mute")], [x.trades ? money(x.fees) : "-", "num"], [perTrade, "num " + cls(x.avg_net)],
+      [x.open ? x.open + " (" + money(x.open_pnl, true) + ")" : "0", "num"], [closedBy, "small"], [bt, "small"], [null, "", el("span", x.verdict, "pill " + x.verdict_kind)]]);
+  }), "No strategies.", 11);
+  $("resNote").textContent = "A strategy is judged only after " + r.min_trades + " closed trades. " + r.skipped.map(k => k.text + ".").join(" ") + " Manual test trades are excluded.";
+}
+
+function yn(v, yes, no) { return v == null ? "unknown" : v ? yes : no; }
+function renderReal(r, p) {
+  $("verifyCard").hidden = !r; $("paperCard").hidden = !p;
+  if (r) {
+    fill("verify", r.positions.map(x => row([[x.strategy, "small"], [x.coin], [x.qty, "num"], [price(x.entry_price), "num"],
+      [(x.entry_order_id ? "Binance order " + x.entry_order_id : "no order id") + " (" + (x.entry_status || "?") + ")", "small"],
+      [(x.stop_status || "?") + " @ " + price(x.stop_price) + (x.stop_algo_id ? " (algo " + x.stop_algo_id + ")" : ""), "small"],
+      [(x.target_status || "?") + " @ " + price(x.target_price) + (x.target_algo_id ? " (algo " + x.target_algo_id + ")" : ""), "small"],
+      ["position " + (x.exchange_qty == null ? "unknown" : x.exchange_qty) + "; stop " + yn(x.stop_on_exchange, "active", "NOT active") + "; target " + yn(x.target_on_exchange, "active", "NOT active") +
+        (x.confirmed === true ? "  = CONFIRMED" : x.confirmed === false ? "  = NOT CONFIRMED" : ""), "small " + (x.confirmed === false ? "neg" : "")]])),
+      "No real positions, so nothing to check yet.", 8);
+    const e = r.exchange;
+    $("xchg").textContent = e ? "Binance account right now: " + (e.positions.length ? e.positions.map(q => q.symbol + " " + q.side + " " + q.qty).join(", ") : "no positions") +
+      "; " + e.conditional.length + " conditional order(s); " + e.open_orders + " open order(s)." : "Binance account read not available yet.";
+    fill("orders", r.orders.map(o => row([[time(o.time), "small"], [o.strategy, "small"], [o.coin], [o.kind, "small"], [o.status, "small " + (/REJECT|BLOCK|UNKNOWN|NOT_PLACED|DEFER/.test(o.status || "") ? "neg" : "")],
+      [o.qty || "", "num"], [o.trigger || "", "num"], [o.order_id || o.algo_id || "", "small"], [o.note, "small"]])), "No orders sent yet.", 9);
+  }
+  if (p) {
+    $("paperLabel").textContent = p.label + " - " + p.closed + " closed";
+    fill("paper", p.open.map(t => row([[t.coin], [t.strategy, "small"], [t.side], [price(t.entry_price), "num"], [price(t.current_price), "num"],
+      [money(t.pnl_usd, true), "num " + cls(t.pnl_usd)], [t.held, "num"]])), "No paper positions.", 7);
+  }
+}
+
+function render(s) {
+  $("mode").textContent = s.execution && s.execution.mode === "demo"
+    ? "Demo trading ON (virtual funds): " + s.execution.open_legs + " open, " + s.execution.trades + " closed"
+    : s.execution && s.execution.mode === "dryrun"
+    ? "Dry run: " + s.execution.journaled + " orders journaled, none sent" : s.mode === "monitor" ? "Monitor mode: no orders are placed" : "Demo trading";
+  $("updated").textContent = time(s.updated);
+  const ban = $("banner"); ban.replaceChildren();
+  if (s.error) ban.appendChild(el("div", "Problem: " + s.error, "banner err"));
+  if (s.safety && s.safety.alerts) Object.keys(s.safety.alerts).forEach(k => ban.appendChild(el("div", "CRITICAL - " + (s.safety.alerts[k].text || k), "banner err")));
+  if (s.safety && s.safety.halted) ban.appendChild(el("div", "TRADING HALTED - no new demo entries. " + (s.safety.halted.reason || "") + "  To resume: python scripts/emergency_stop.py resume --yes", "banner err"));
+  if (s.safety && s.safety.reconcile && !s.safety.reconcile.ok) s.safety.reconcile.findings.filter(f => f.severity !== "info").forEach(f => ban.appendChild(el("div", "Recovery check: " + f.text, "banner")));
+  const a = s.account;
+  $("balance").textContent = money(a.balance) + " " + a.currency;
+  $("acctlabel").textContent = a.label + ". Start: " + money(a.start_balance);
+  $("pnlsplit").textContent = "";
+  const p = $("pnl"); p.textContent = money(a.pnl_total, true) + " " + a.currency; p.className = "big " + cls(a.pnl_total);
+  $("pnlsplit").textContent = "Closed trades " + money(a.pnl_realized, true) + "  |  Open " + money(a.pnl_unrealized, true) + (a.source === "demo" ? " (real demo fills, after fees)" : " (after estimated fees and slippage)");
+
+  const c = $("conns"); c.replaceChildren();
+  const LAB = {connected:"Connected", delayed:"Delayed", down:"Down", not_connected:"Not connected", partial:"Partly connected", error:"Error", blocked:"Blocked", not_configured:"Not connected", not_checked:"Checking"};
+  for (const x of s.connections) {
+    const d = el("div", null, "conn " + x.status);
+    d.appendChild(el("span", null, "dot")); d.appendChild(el("span", x.name, "nm")); d.appendChild(el("span", LAB[x.status] || x.status, "st")); d.appendChild(el("span", x.detail, "small"));
+    c.appendChild(d);
+  }
+
+  renderDemo(s.demo);
+  renderResults(s.results);
+  fill("strats", s.strategies.map(r => { const k = r.signal === "N/A" ? "NA" : r.signal; const pill = el("span", r.signal, "pill " + k);
+    const tr = row([[r.n, "mute"], [r.name], [null, "", pill], [r.detail, "small"], [r.eligibility || "", "small"]]);
+    if (r.paper) { const td = tr.children[3]; td.appendChild(el("div", r.paper, "small mute")); }
+    return tr; }), "Waiting for data...", 5);
+  $("skipped").textContent = s.skipped.map(x => "Strategy " + x.n + " (" + x.name + ") is skipped: " + x.reason + ".").join(" ");
+
+  fill("open", s.open_trades.map(t => row([[t.coin], [t.strategy, "small"], [t.side], [price(t.entry_price), "num"], [price(t.current_price), "num"],
+      [money(t.pnl_usd, true) + (t.pnl_pct == null ? "" : "  (" + (t.pnl_pct > 0 ? "+" : "") + t.pnl_pct.toFixed(2) + "%)"), "num " + cls(t.pnl_usd)], [t.held, "num"]])),
+      "No real open positions.", 7);
+  renderReal(s.real, s.paper);
+  fill("recent", s.recent_trades.map(t => row([[time(t.time), "small"], [t.coin], [t.strategy, "small"], [t.side], [price(t.entry_price), "num"], [price(t.exit_price), "num"],
+      [money(t.pnl_usd, true), "num " + cls(t.pnl_usd)], [REASON[t.reason] || t.reason, "small"], [t.held, "num"]])),
+      "No completed trades yet.", 9);
+}
+
+async function tick() {
+  try { const r = await fetch("/api/state", {cache:"no-store"}); if (!r.ok) throw new Error(r.status); render(await r.json()); }
+  catch (e) { const ban = $("banner"); ban.replaceChildren(el("div", "Cannot reach the dashboard server. Retrying...", "banner err")); }
+}
+tick(); setInterval(tick, 5000);
+</script>
+</body>
+</html>

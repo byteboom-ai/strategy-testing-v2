@@ -1,0 +1,10 @@
+# secrets and local state: never commit
+.env
+.env.*
+!.env.example
+state/
+data/*.csv
+results/*.csv
+__pycache__/
+*.pyc
+.pytest_cache/
