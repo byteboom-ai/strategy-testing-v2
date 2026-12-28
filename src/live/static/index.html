@@ -32,6 +32,7 @@
   .conn { display:flex; align-items:center; padding:7px 0; border-bottom:1px solid var(--line); }
   .conn:last-child { border-bottom:none; }
   .conn .nm { width:210px; font-weight:600; } .conn .st { width:140px; } 
+  body:not(.all) .extra { display:none; }
   .empty { color:var(--mute); padding:10px 0; }
   .good { background:#e3f4ea; color:var(--green); } .bad { background:#fbe7e5; color:var(--red); } .early { background:#fff1d9; color:var(--amber); } .none { background:#eceff3; color:var(--mute); }
   .banner { background:#fff1d9; border:1px solid #f0d9a8; color:#6b4400; border-radius:8px; padding:8px 12px; margin-bottom:14px; font-size:13px; }
@@ -55,19 +56,19 @@
     </div>
   </div>
 
-  <div class="card">
+  <div class="card extra">
     <h2>Strategy results <span class="small" id="resSource"></span></h2>
     <div class="small" id="resTotals" style="margin-bottom:8px"></div>
     <div style="overflow-x:auto"><table><thead><tr><th>#</th><th>Strategy</th><th class="num">Closed</th><th class="num">Win %</th><th class="num">Net P&amp;L</th><th class="num">Fees</th><th class="num">Per trade</th><th class="num">Open</th><th>Closed by</th><th>Backtest (6 mo)</th><th>Verdict</th></tr></thead><tbody id="results"></tbody></table></div>
     <div class="small" style="margin-top:8px"><span id="resNote"></span> &nbsp; <a href="/api/results.csv">Download CSV</a> &nbsp;|&nbsp; <a href="/api/results.txt">Download report</a></div>
   </div>
 
-  <div class="card">
+  <div class="card extra">
     <h2>Connections</h2>
     <div id="conns"></div>
   </div>
 
-  <div class="card" id="demoCard" hidden>
+  <div class="card extra" id="demoCard" hidden>
     <h2>Binance demo account balances <span class="small">(read-only, virtual funds)</span></h2>
     <div class="grid">
       <div><div class="label">Spot demo</div><div id="spotBal"></div></div>
@@ -76,7 +77,7 @@
     <div class="small" id="demoChecked" style="margin-top:8px"></div>
   </div>
 
-  <div class="card">
+  <div class="card extra">
     <h2>Strategy signals</h2>
     <table><thead><tr><th>#</th><th>Strategy</th><th>Signal</th><th>Detail (real positions)</th><th>Eligible for a real Demo order?</th></tr></thead><tbody id="strats"></tbody></table>
     <div class="small" id="skipped" style="margin-top:8px"></div>
@@ -84,10 +85,10 @@
 
   <div class="card">
     <h2>REAL open positions (Binance Demo)</h2>
-    <table><thead><tr><th>Coin</th><th>Strategy</th><th>Side</th><th class="num">Entry</th><th class="num">Current</th><th class="num">P&amp;L</th><th class="num">Held</th></tr></thead><tbody id="open"></tbody></table>
+    <table><thead><tr><th>Coin</th><th>Strategy</th><th>Side</th><th class="num">Entry</th><th class="num">Current</th><th class="num">P&amp;L</th><th class="num">Stop-loss</th><th class="num">Take-profit</th><th class="num">Held</th></tr></thead><tbody id="open"></tbody></table>
   </div>
 
-  <div class="card" id="verifyCard" hidden>
+  <div class="card extra" id="verifyCard" hidden>
     <h2>Real order check <span class="small">(did Binance get the order, at what size and price, are SL/TP accepted, is it on the account)</span></h2>
     <div style="overflow-x:auto"><table><thead><tr><th>Strategy</th><th>Coin</th><th class="num">Qty</th><th class="num">Entry</th><th>Entry order</th><th>Stop-loss</th><th>Take-profit</th><th>Binance account</th></tr></thead><tbody id="verify"></tbody></table></div>
     <div class="small" id="xchg" style="margin-top:8px"></div>
@@ -95,7 +96,7 @@
     <div style="overflow-x:auto"><table><thead><tr><th>Time</th><th>Strategy</th><th>Coin</th><th>Kind</th><th>Status</th><th class="num">Qty</th><th class="num">Trigger</th><th>Binance id</th><th>Note</th></tr></thead><tbody id="orders"></tbody></table></div>
   </div>
 
-  <div class="card" id="paperCard" hidden>
+  <div class="card extra" id="paperCard" hidden>
     <h2>PAPER book <span class="small" id="paperLabel"></span></h2>
     <table><thead><tr><th>Coin</th><th>Strategy</th><th>Side</th><th class="num">Entry</th><th class="num">Current</th><th class="num">P&amp;L</th><th class="num">Held</th></tr></thead><tbody id="paper"></tbody></table>
   </div>
@@ -104,6 +105,7 @@
     <h2>Recent completed trades</h2>
     <table><thead><tr><th>Closed</th><th>Coin</th><th>Strategy</th><th>Side</th><th class="num">Entry</th><th class="num">Exit</th><th class="num">P&amp;L</th><th>Why</th><th class="num">Held</th></tr></thead><tbody id="recent"></tbody></table>
   </div>
+  <div class="small"><a href="#" id="toggle">Show all details</a></div>
 </div>
 
 <script>
@@ -220,9 +222,11 @@ function render(s) {
     return tr; }), "Waiting for data...", 5);
   $("skipped").textContent = s.skipped.map(x => "Strategy " + x.n + " (" + x.name + ") is skipped: " + x.reason + ".").join(" ");
 
+  const legs = s.real ? s.real.positions : [];
+  const leg = t => legs.find(x => x.strategy === t.strategy && x.coin === t.coin) || {};
   fill("open", s.open_trades.map(t => row([[t.coin], [t.strategy, "small"], [t.side], [price(t.entry_price), "num"], [price(t.current_price), "num"],
-      [money(t.pnl_usd, true) + (t.pnl_pct == null ? "" : "  (" + (t.pnl_pct > 0 ? "+" : "") + t.pnl_pct.toFixed(2) + "%)"), "num " + cls(t.pnl_usd)], [t.held, "num"]])),
-      "No real open positions.", 7);
+      [money(t.pnl_usd, true) + (t.pnl_pct == null ? "" : "  (" + (t.pnl_pct > 0 ? "+" : "") + t.pnl_pct.toFixed(2) + "%)"), "num " + cls(t.pnl_usd)], [price(leg(t).stop_price), "num"], [price(leg(t).target_price), "num"], [t.held, "num"]])),
+      "No real open positions.", 9);
   renderReal(s.real, s.paper);
   fill("recent", s.recent_trades.map(t => row([[time(t.time), "small"], [t.coin], [t.strategy, "small"], [t.side], [price(t.entry_price), "num"], [price(t.exit_price), "num"],
       [money(t.pnl_usd, true), "num " + cls(t.pnl_usd)], [REASON[t.reason] || t.reason, "small"], [t.held, "num"]])),
@@ -233,6 +237,7 @@ async function tick() {
   try { const r = await fetch("/api/state", {cache:"no-store"}); if (!r.ok) throw new Error(r.status); render(await r.json()); }
   catch (e) { const ban = $("banner"); ban.replaceChildren(el("div", "Cannot reach the dashboard server. Retrying...", "banner err")); }
 }
+$("toggle").onclick = e => { e.preventDefault(); e.target.textContent = document.body.classList.toggle("all") ? "Show trades only" : "Show all details"; };
 tick(); setInterval(tick, 5000);
 </script>
 </body>

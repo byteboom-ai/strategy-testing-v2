@@ -19,6 +19,7 @@ from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 import pandas as pd
+from src.live.fsutil import replace_with_retry
 
 log = logging.getLogger("live.execution")
 
@@ -109,7 +110,7 @@ class Journal:
         tmp.write_text(json.dumps(dict(mode=self.mode, sent_to_exchange=0 if self.mode == "dry-run" else None,
                                        duplicates_refused=self.duplicates_refused, records=self.records), indent=1, default=str),
                        encoding="utf-8")
-        os.replace(tmp, self.path)
+        replace_with_retry(tmp, self.path)
 
 
 class DryRunBroker:

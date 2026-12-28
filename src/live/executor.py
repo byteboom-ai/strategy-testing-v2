@@ -28,6 +28,7 @@ from .execution import Journal, SymbolRules, _fmt, client_ids
 from .orders import ALGO, ORDER, TRADES, ExecutionDisabled, InvalidOrder, OrderClient
 from .demo import DemoError
 from .safety import SafetyGuard, flatten_plan, reconcile  # noqa: F401
+from .fsutil import replace_with_retry
 
 log = logging.getLogger("live.executor")
 
@@ -72,7 +73,7 @@ def _write(path: Path, obj) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(obj, indent=1, default=str), encoding="utf-8")
-    os.replace(tmp, path)
+    replace_with_retry(tmp, path)
 
 
 # ====================================================================== arming

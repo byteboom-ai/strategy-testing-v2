@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from ..config import ExecConfig
+from .fsutil import replace_with_retry
 
 log = logging.getLogger("live.book")
 MAX_KEYS = 3000
@@ -100,7 +101,7 @@ class Book:
                  saved_at=_iso(pd.Timestamp.now(tz="UTC")))
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(s, indent=1), encoding="utf-8")
-        os.replace(tmp, self.path)                 # atomic: a crash leaves the old file or the new one, never half
+        replace_with_retry(tmp, self.path)                 # atomic: a crash leaves the old file or the new one, never half
 
     def event(self, kind: str, text: str, now: pd.Timestamp | None = None) -> None:
         now = now if now is not None else pd.Timestamp.now(tz="UTC")
