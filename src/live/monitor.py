@@ -13,6 +13,8 @@ from ..config import ExecConfig
 from ..indicators import atr
 from .book import Book, Signal
 from . import results as results_mod
+from .desk import Desk
+from .explain import GRADE_RULE, STRENGTH_RULE
 from .demo import usdt_numbers
 from .feed import STEP, LiveFeed, last_boundary
 from .settings import LiveSettings
@@ -56,6 +58,7 @@ class Monitor:
         self.last_cycle_error = ""
         self.last_open_rows: list[dict] = []
         self._backtest = None
+        self._desk, self._history = Desk(self), []       # per-trade detail for the dashboard (display only)
 
     # ------------------------------------------------------------------ per-strategy results (display only)
     def results_view(self, open_rows=None) -> dict:
@@ -326,6 +329,11 @@ class Monitor:
         xalgo = {a.get("clientAlgoId"): a for a in (e.get("algo") or [])} if e.get("ok") else None
         jr = {r["client_id"]: r for r in ex.journal.records}
         ack = lambda cid: (jr.get(cid) or {})       # noqa: E731
+        held: dict[str, float] = {}                 # strategies share one exchange position per coin and side: compare the SUM of their legs
+        for leg in ex.legs.values():
+            if leg["state"] in ("OPEN", "CLOSING") and leg.get("qty"):
+                k = f"{leg['symbol']}|{leg['pside']}"
+                held[k] = held.get(k, 0.0) + float(leg["qty"])
         positions = []
         for leg in ex.legs.values():
             if leg["state"] not in ("OPEN", "CLOSING", "PLANNED") or not leg.get("qty"):
@@ -341,7 +349,7 @@ class Monitor:
                 stop_price=_num(leg.get("sl_price")), stop_id=ids["S"], stop_algo_id=(ack(ids["S"]).get("response") or {}).get("algoId"), stop_status=ack(ids["S"]).get("status"),
                 target_price=_num(leg.get("tp_price")), target_id=ids["T"], target_algo_id=(ack(ids["T"]).get("response") or {}).get("algoId"), target_status=ack(ids["T"]).get("status"),
                 exchange_qty=xq, stop_on_exchange=sl_on, target_on_exchange=tp_on,
-                confirmed=None if xpos is None else bool(xq is not None and abs(xq - float(leg["qty"])) < 1e-9 and sl_on and tp_on),
+                confirmed=None if xpos is None else bool(xq is not None and abs(xq - held.get(f"{leg['symbol']}|{leg['pside']}", 0.0)) < 1e-9 and sl_on and tp_on),
                 alert=leg.get("alert")))
         orders = []
         for r in reversed(ex.journal.records[-40:]):
@@ -375,6 +383,26 @@ class Monitor:
         d = self.demo.state()
         return dict(status=d["status"], verified=d["demo_verified"], checked_at=d["checked_at"],
                     spot=d["spot"], futures=d["futures"])
+
+    def _desk_view(self, now, px) -> dict:
+        try:
+            self._history = self._desk.history()
+            return dict(open=self._desk.open_trades(now, px), strategies=self._desk.strategies(), history_count=len(self._history),
+                        history_version=f"{self.feed.version}:{len(self._history)}", grade_rule=GRADE_RULE, strength_rule=STRENGTH_RULE, error="")
+        except Exception as e:  # noqa: BLE001   (a display problem must never stop trading)
+            log.exception("trade detail failed")
+            return dict(open=[], strategies=[], history_count=0, history_version="", grade_rule=GRADE_RULE, strength_rule=STRENGTH_RULE, error=type(e).__name__)
+
+    def history(self) -> list[dict]:
+        return self._history
+
+    def candles(self, coin: str, tf: str) -> list[list]:
+        """Closed candles already in memory: [open time ms, open, high, low, close]. Never downloads anything."""
+        df = self.feed.data.candles.get(tf, {}).get(coin)
+        if df is None:
+            return []
+        return [[int(t.timestamp() * 1000), float(o), float(h), float(lo), float(c)]
+                for t, o, h, lo, c in df[["open", "high", "low", "close"]].tail(360).itertuples()]
 
     def build_snapshot(self) -> dict:
         now = self.clock()
@@ -410,6 +438,7 @@ class Monitor:
             safety=None if self.safety is None else self.safety.view(self.last_reconcile),
             real=self._real_view(px), paper=self._paper_view(px),
             strategies=self._strategy_rows(now), skipped=[dict(n=5, name="News trading", reason="no suitable data source")],
-            open_trades=open_rows, recent_trades=recent,
+            open_trades=open_rows, recent_trades=recent, desk=self._desk_view(now, px), prices=dict(px),
+            min_hold=self.cfg.min_hold_hours, max_hold=self.cfg.max_hold_hours, poll_seconds=self.s.poll_seconds,
             error=self.last_cycle_error,
         )

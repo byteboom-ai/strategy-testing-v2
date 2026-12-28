@@ -152,8 +152,18 @@ def test_snapshot_is_json_safe_leaks_no_secret_and_the_dashboard_page_has_the_ne
     body = json.dumps(snap, default=str)
     assert KEY not in body and SECRET not in body
     page = (Path(__file__).resolve().parents[1] / "src" / "live" / "static" / "index.html").read_text(encoding="utf-8")
-    for needle in ("verifyCard", "paperCard", "REAL open positions", "PAPER book", "Eligible for a real Demo order?", "orders"):
+    for needle in ("verifyCard", "REAL open positions", "Eligible for a real Demo order?", "orders", "Why this trade was opened", "Why it closed"):
         assert needle in page
+    assert "PAPER" not in page and "s.paper" not in page.lower()                 # the simulated book is not shown next to real demo trades
+
+
+def test_strategies_sharing_one_exchange_position_are_confirmed_by_their_total(tmp_path):
+    ex, fx, g = rig(tmp_path)
+    ex.step(T0, [sig(sid=1), sig(sid=2)], {"BTC": 45000.0}, {}, prices_ok=True)
+    snap = monitor(tmp_path, ex, g, fx).build_snapshot()
+    assert len(snap["real"]["positions"]) == 2 and all(p["confirmed"] for p in snap["real"]["positions"])
+    ex.legs["2:BTC"]["qty"] = str(float(ex.legs["2:BTC"]["qty"]) * 2)             # our records no longer add up to Binance's position
+    assert not any(p["confirmed"] for p in monitor(tmp_path, ex, g, fx).build_snapshot()["real"]["positions"])
 
 
 def test_building_the_view_sends_nothing(tmp_path):
