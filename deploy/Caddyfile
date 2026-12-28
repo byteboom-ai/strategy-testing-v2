@@ -1,0 +1,6 @@
+{$SITE_ADDRESS} {
+	basic_auth {
+		{$DASHBOARD_USER} {$DASHBOARD_PASSWORD_HASH}
+	}
+	reverse_proxy bot:8765
+}

@@ -1,0 +1,24 @@
+# On the VPS:  docker compose up -d --build        (needs .env, deploy/caddy.env and the state/ folder)
+services:
+  bot:
+    build: {context: ., target: app}
+    env_file: .env
+    environment: {LIVE_HOST: 0.0.0.0, LIVE_PORT: "8765"}
+    volumes: ["./state:/app/state"]
+    restart: unless-stopped          # only ONE bot may run per Binance Demo account
+    stop_grace_period: 30s
+
+  web:                               # the only public part: password + HTTPS in front of the dashboard
+    image: caddy:2-alpine
+    env_file: deploy/caddy.env
+    ports: ["80:80", "443:443"]
+    volumes: ["./deploy/Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data"]
+    depends_on: [bot]
+    restart: unless-stopped
+
+  test:                              # docker compose --profile test build test
+    profiles: [test]
+    build: {context: ., target: test}
+
+volumes:
+  caddy_data:

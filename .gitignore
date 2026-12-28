@@ -10,3 +10,8 @@ __pycache__/
 .pytest_cache/
 results/*.html
 reports/
+
+# backtest results the dashboard and tests read
+!results/detailed_report.csv
+!results/trades_*_4_24h_rule.csv
+deploy/*.env
