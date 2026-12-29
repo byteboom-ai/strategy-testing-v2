@@ -13,6 +13,7 @@ import pandas as pd
 
 from .. import data_loader as dl
 from ..config import UNIVERSE, ccxt_symbol
+from .venue import PRODUCTION, VenuePrices
 
 log = logging.getLogger("live.feed")
 
@@ -36,7 +37,7 @@ class LiveFeed:
         self.clock = clock or (lambda: pd.Timestamp.now(tz="UTC"))
         self.data = dl.MarketData(candles={tf: {} for tf in STEP})
         self.version = 0                                   # +1 whenever candle/funding/index data changed
-        self.prices: dict[str, float] = {}
+        self.prices: dict[str, float] = VenuePrices(PRODUCTION)      # for signals and the paper book, never for demo trades
         self.prices_at: pd.Timestamp | None = None
         self.loaded: dict[str, pd.Timestamp] = {}          # tf -> boundary the data is current for
         self.errors: dict[str, str] = {}                   # source -> last error text (empty when fine)

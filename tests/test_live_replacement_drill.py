@@ -68,7 +68,7 @@ def test_plan_gives_exact_quantity_notional_and_prices_and_sends_nothing(tmp_pat
     fx, s, prod, guard, tape, ex, d = world(tmp_path)
     pl = rp.plan(ex, 45000.0)
     assert pl["qty"] == "0.0014" and pl["half_qty"] == "0.0007" and pl["notional"] == 63.0
-    assert pl["sl"] == 44325.0 and pl["tp"] == 46350.0 and pl["wrong_side_stop"] == 45900.0
+    assert pl["sl"] == 44325.0 and "tp" not in pl and pl["wrong_side_stop"] == 45900.0
     assert fx.writes() == [] and tape.writes == []
 
 
@@ -80,7 +80,7 @@ def test_preflight_clean_account_passes(tmp_path):
 def test_preflight_refuses_open_position_orders_halts_leftover_leg_and_reused_entry_id(tmp_path):
     fx, s, prod, guard, tape, ex, d = world(tmp_path)
     fx.positions[("BTCUSDT", "LONG")] = 0.001
-    fx.algos["S-1-BTC-L-26122210"] = dict(symbol="BTCUSDT", positionSide="LONG", algoId=1, algoStatus="NEW", triggerPrice="1", type="STOP_MARKET", quantity="1")
+    fx.algos["S-1-BTC-L-26122210-V2"] = dict(symbol="BTCUSDT", positionSide="LONG", algoId=1, algoStatus="NEW", triggerPrice="1", type="STOP_MARKET", quantity="1")
     prod.halt("some halt")
     guard.halt("old drill halt")
     guard.critical("98:BTC", "old alert")
@@ -114,22 +114,20 @@ def test_full_run_passes_every_check_and_ends_flat(tmp_path):
 def test_replacement_orders_have_fresh_ids_and_match_the_position_quantity(tmp_path):
     fx, s, prod, guard, tape, ex, d = world(tmp_path)
     assert d.open(45000.0, T0)
-    old = dict(d.result["original_ids"])
+    old = d.result["original_id"]
     assert d.replace_full(), failed(d)
     leg = d.leg
-    new = {w: leg["ids"][w] for w in "ST"}
-    assert new["S"] == "S1-98-BTC-L-26122210" and new["T"] == "T1-98-BTC-L-26122210"
-    assert [fx.algos[c]["algoStatus"] for c in old.values()] == ["CANCELED", "CANCELED"]
-    assert [fx.algos[c]["algoStatus"] for c in new.values()] == ["NEW", "NEW"]
-    assert all(Decimal(fx.algos[c]["quantity"]) == Decimal("0.0014") for c in new.values())
-    assert set(old.values()) <= set(leg["old_ids"])
-    assert not {"entry", "exit"} & set(tape.kinds_since(0)[3:])        # after the opening orders only cancels and protection
+    new = leg["ids"]["S"]
+    assert new == "S1-98-BTC-L-26122210-V2" and old == "S-98-BTC-L-26122210-V2"
+    assert fx.algos[old]["algoStatus"] == "CANCELED" and fx.algos[new]["algoStatus"] == "NEW"
+    assert Decimal(fx.algos[new]["quantity"]) == Decimal("0.0014") and old in leg["old_ids"]
+    assert not {"entry", "exit"} & set(tape.kinds_since(0)[2:])        # after the opening orders only cancels and protection
 
 
 def test_reconciliation_recognises_new_ids_and_ignores_old_cancelled_ones(tmp_path):
     fx, s, prod, guard, tape, ex, d = world(tmp_path)
     assert d.open(45000.0, T0)
-    old = dict(d.result["original_ids"])
+    old = d.result["original_id"]
     assert d.replace_full()
     before = len(fx.requests)
     assert d.reconcile_fresh("reconcile", "t", old), failed(d)
@@ -140,9 +138,9 @@ def test_reconciliation_recognises_new_ids_and_ignores_old_cancelled_ones(tmp_pa
 def test_reconciliation_flags_an_old_id_that_is_still_active_on_the_exchange(tmp_path):
     fx, s, prod, guard, tape, ex, d = world(tmp_path)
     assert d.open(45000.0, T0)
-    old = dict(d.result["original_ids"])
+    old = d.result["original_id"]
     assert d.replace_full()
-    fx.algos[old["S"]]["algoStatus"] = "NEW"                            # pretend Binance still lists the old stop
+    fx.algos[old]["algoStatus"] = "NEW"                            # pretend Binance still lists the old stop
     assert d.reconcile_fresh("reconcile", "t", old) is False
     assert any("orphan" in c["detail"] or "belongs to no open leg" in c["detail"] for c in d.checks if not c["ok"])
 
@@ -152,12 +150,12 @@ def test_smaller_size_replacement_replaces_the_wrong_sized_orders_and_full_size_
     assert d.open(45000.0, T0) and d.replace_full()
     assert d.resize(), failed(d)
     leg = d.leg
-    assert leg["protect_gen"] == {"S": 3, "T": 3} and leg["ids"]["S"].startswith("S3-")
+    assert leg["protect_gen"] == {"S": 3} and leg["ids"]["S"].startswith("S3-")
     live = {c: a for c, a in fx.algos.items() if a["algoStatus"] == "NEW"}
-    assert sorted(live) == sorted([leg["ids"]["S"], leg["ids"]["T"]])
+    assert list(live) == [leg["ids"]["S"]]
     assert all(Decimal(a["quantity"]) == Decimal("0.0014") for a in live.values())
     halves = [a for a in fx.algos.values() if Decimal(a["quantity"]) == Decimal("0.0007")]
-    assert len(halves) == 2 and all(a["algoStatus"] == "CANCELED" for a in halves)
+    assert len(halves) == 1 and all(a["algoStatus"] == "CANCELED" for a in halves)
 
 
 def test_failed_replacement_raises_critical_alert_halts_sends_no_market_order_and_recovers(tmp_path):
@@ -178,7 +176,7 @@ def test_wrong_side_stop_accepted_and_fired_ends_cleanly_through_the_protection_
     fx.wrong_stop_fires = True
     fx2, s, prod, guard, tape, ex, d, out = run(tmp_path, fx)
     assert d.fired and out["final"] == dict(open_positions=[], open_orders=0, conditional_orders=0)
-    assert rp.KEY not in ex.legs and ex.trades[-1]["closed_by"] == "exchange order"
+    assert rp.KEY not in ex.legs and ex.trades[-1]["closed_by"].startswith("exchange order")
     assert not [x for x in failed(d)], failed(d)
 
 
@@ -187,7 +185,7 @@ def test_when_every_replacement_is_refused_the_cleanup_still_closes_the_position
     assert d.open(45000.0, T0)
     fx.refuse_all_algo = True
     ok = d.replace_full()
-    assert ok is False and ex.legs[rp.KEY]["protect"] == dict(S="MISSING", T="MISSING")
+    assert ok is False and ex.legs[rp.KEY]["protect"] == dict(S="MISSING")
     assert d.close(T0 + pd.Timedelta(minutes=5))
     assert fx.positions == {} and rp.KEY not in ex.legs
     assert [w for w in fx.writes() if w[2] in ("BUY", "SELL")] == [("POST", "/fapi/v1/order", "BUY"), ("POST", "/fapi/v1/order", "SELL")]
@@ -254,5 +252,5 @@ def test_only_approved_request_shapes_are_sent(tmp_path):
     fx, s, prod, guard, tape, ex, d, out = run(tmp_path)
     assert out["ok"], failed(d)
     kinds = {w for w in out["writes"]}
-    assert kinds <= {"entry", "exit", "stop", "take_profit", "cancel"}
+    assert kinds <= {"entry", "exit", "stop", "cancel"}
     assert out["writes"].count("entry") == 1 and out["writes"].count("exit") == 1          # exactly two market orders in the whole drill

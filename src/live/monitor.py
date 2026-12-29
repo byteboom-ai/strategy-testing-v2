@@ -18,6 +18,8 @@ from .explain import GRADE_RULE, STRENGTH_RULE
 from .demo import usdt_numbers
 from .feed import STEP, LiveFeed, last_boundary
 from .settings import LiveSettings
+from .signals import input_problem
+from .venue import DEMO, VenuePrices
 
 log = logging.getLogger("live.monitor")
 
@@ -36,9 +38,13 @@ def _num(v):
 
 class Monitor:
     def __init__(self, settings: LiveSettings, feed: LiveFeed | None = None, book: Book | None = None, strategy_list=None,
-                 clock=None, demo=None, dryrun=None, safety=None, executor=None):
+                 clock=None, demo=None, dryrun=None, safety=None, executor=None, demo_market=None, startup=None, manager=None):
         self.s = settings
         self.executor = executor                  # DemoExecutor (real DEMO orders) or None (the default)
+        self.manager = manager                    # triggers.Manager (Phase 3: tracking and triggers, LOG ONLY) or None
+        self.manage_error = ""
+        self.demo_market = demo_market            # DemoMarket: the only prices demo trades may use (None = no demo prices, no entries)
+        self.startup = startup                    # StartupCheck: until it has passed the executor is not run at all
         self._recovered = False                   # journal settled + first exchange reconciliation done -> entries allowed
         self._reconciled_at = None
         self.safety = safety                      # SafetyGuard (halt file, loss limit, recovery checks) or None
@@ -81,7 +87,8 @@ class Monitor:
         raw = {}
         for st in self.strategies:
             try:
-                t = st.signals(d).fillna(0.0)
+                table = st.signals(d)                       # with gaps left as gaps: an unknown answer is not "signal off"
+                t = table.fillna(0.0)
                 if t.empty:
                     raise ValueError("no signal rows")
                 row, when = t.iloc[-1], t.index[-1]
@@ -90,12 +97,22 @@ class Monitor:
                     for c in row.index:
                         a = atr(d.candles[st.timeframe][c], self.cfg.atr_period)
                         atrs[c] = float(a.get(when, np.nan))
-                raw[st.id] = dict(weights={c: float(v) for c, v in row.items()}, time=when, atr=atrs, error="")
+                raw[st.id] = dict(weights={c: float(v) for c, v in row.items()}, time=when, atr=atrs, error="", table=table,
+                                  problem=self._input_problem(st, d, when))
             except Exception as e:  # noqa: BLE001
-                raw[st.id] = dict(weights={c: 0.0 for c in st.bases}, time=None, atr={}, error=f"{type(e).__name__}: {e}"[:160])
+                raw[st.id] = dict(weights={c: 0.0 for c in st.bases}, time=None, atr={}, error=f"{type(e).__name__}: {e}"[:160], table=None,
+                                  problem="the signal could not be calculated")
                 log.warning("signals for %s failed: %s", st.name, raw[st.id]["error"])
         self._raw = raw
         self._raw_version = self.feed.version
+
+    @staticmethod
+    def _input_problem(st, d, when) -> str:
+        try:
+            return input_problem(st, d, when)
+        except Exception as e:  # noqa: BLE001  (a check that fails is not a pass)
+            log.exception("data check for %s failed", st.name)
+            return f"the data check failed ({type(e).__name__})"
 
     def _signals(self, now: pd.Timestamp) -> list[Signal]:
         out = []
@@ -105,8 +122,9 @@ class Monitor:
                 continue
             fresh = (r["time"] is not None and r["time"] + STEP[st.timeframe] == last_boundary(now, st.timeframe)
                      and self.feed.candles_fresh(st.timeframe))
-            out.append(Signal(st.id, st.name, st.timeframe, r["time"] if r["time"] is not None else now, r["weights"],
-                              r["atr"], fresh=fresh, carry=st.id == 4, error=r["error"]))
+            r["exit_block"] = r["problem"] or ("" if fresh else f"the newest completed {st.timeframe} candle has not arrived")
+            out.append(Signal(st.id, st.name, st.timeframe, r["time"] if r["time"] is not None else now, r["weights"], r["atr"], fresh=fresh,
+                              carry=st.id == 4, error=r["error"], exit_ok=not r["exit_block"], exit_block=r["exit_block"], table=r["table"]))
         return out
 
     # ------------------------------------------------------------------ one cycle
@@ -116,16 +134,16 @@ class Monitor:
             if self.feed.version != self._raw_version:
                 self._compute_raw()
             now = self.clock()
-            sigs, px = self._signals(now), dict(self.feed.prices)
+            sigs, px = self._signals(now), self.feed.prices.copy()          # (the copy keeps its "production" label)
             c1h, ok = self.feed.data.candles.get("1h", {}), self.feed.prices_fresh()
             self.book.step(now, sigs, px, c1h, prices_ok=ok)
             if self.executor is not None:
-                self._executor_cycle(now, sigs, px, c1h, ok)
+                self._executor_cycle(now, sigs, px, ok)
             if self.dryrun is not None:           # same decisions, separate book: journals the orders that would be sent
                 self._safety_tick()
                 dsigs = sigs
                 if self.safety is not None and self.safety.halted():
-                    dsigs = [dataclasses.replace(g, fresh=False) for g in sigs]   # halted: no NEW entries; exits/SL/TP/4-24h still run
+                    dsigs = [dataclasses.replace(g, fresh=False) for g in sigs]   # halted: no NEW entries; exits, stop-loss, 4-24h still run
                 self.dryrun.step(now, dsigs, px, c1h, prices_ok=ok)
             self.last_cycle_error = ""
         except Exception as e:  # noqa: BLE001   (the loop must survive anything)
@@ -133,6 +151,7 @@ class Monitor:
 
             self.last_cycle_error = redact(f"{type(e).__name__}: {e}")[:200]
             log.exception("cycle failed")
+        self._manage_tick()
         snap = self.build_snapshot()
         with self._lock:
             self._snap = snap
@@ -146,14 +165,31 @@ class Monitor:
             self.cycle()
             stop.wait(self.s.poll_seconds)
 
-    def _executor_cycle(self, now, sigs, px, c1h, ok) -> None:
-        """Real demo execution. Order: settle unfinished orders -> safety checks -> reconcile with the exchange -> trade.
+    def _demo_prices(self) -> VenuePrices:
+        """Prices for everything about a demo trade. Never the production feed: without a demo source there simply are none."""
+        return self.demo_market.prices if self.demo_market is not None else VenuePrices(DEMO)
+
+    def _startup_ok(self) -> bool:
+        """The account check of this start. Not passed (or not answered yet) = no executor work of any kind, so nothing is sent."""
+        if self.startup is None or self.startup.passed:
+            return True
+        d = self.demo.state() if self.demo is not None else None
+        self.startup.check((d or {}).get("exchange"))
+        return self.startup.passed
+
+    def _executor_cycle(self, now, sigs, signal_px, ok) -> None:
+        """Real demo execution. Order: start-up check -> settle unfinished orders -> safety checks -> reconcile with the exchange -> trade.
+        signal_px / ok: production prices and whether they are current (needed for new entries); the trades themselves use demo prices.
         New entries are held back until the first reconciliation succeeded, and whenever trading is halted."""
         ex = self.executor
+        if not self._startup_ok():
+            return
         try:
             if not self._reconciled_at and not getattr(self, "_journal_settled", False):
                 ex.resolve_unfinished_orders(now)
                 self._journal_settled = True
+            else:
+                ex.finish_interrupted_entries(now)
             self._safety_tick()
             d = self.demo.state() if self.demo is not None else None
             e = d.get("exchange") if d else None
@@ -163,12 +199,36 @@ class Monitor:
                 self._reconciled_at = d.get("checked_at")
                 self._recovered = True
             halted = self.safety is not None and bool(self.safety.halted())
-            esigs = [dataclasses.replace(g, fresh=False) for g in sigs] if (halted or not self._recovered) else sigs
-            ex.step(now, esigs, px, c1h, prices_ok=ok)
+            esigs = [dataclasses.replace(g, fresh=False) for g in sigs] if (halted or not self._recovered or not ok) else sigs
+            mk = self.demo_market
+            if mk is not None:
+                mk.refresh({p["coin"] for p in ex.book.positions.values()})
+            ex.step(now, esigs, self._demo_prices(), {} if mk is None else mk.candles, prices_ok=mk is not None and mk.prices_fresh(), signal_prices=signal_px)
+            ex.update_funding(now)
         except Exception as e:  # noqa: BLE001  (never let an execution problem kill the loop; stop new entries instead)
             log.exception("executor cycle failed")
             if self.safety is not None:
                 self.safety.halt(f"executor error ({type(e).__name__})", "system")
+
+    def _manage_tick(self) -> None:
+        """Phase 3 tracking and triggers. LOG ONLY, and LAST in the cycle: the safety checks, reconciliation, stop handling and trading of
+        this cycle are already done. Whatever goes wrong in here is shown and the loop goes on: it never halts trading, never changes a
+        safety state, and has no way to send an order (it is given copies of the trades, prices and candles, nothing else)."""
+        if self.manager is None:
+            return
+        try:
+            from .triggers import trades_from_legs
+
+            mk = self.demo_market
+            trades = trades_from_legs(self.executor.legs) if self.executor is not None else []
+            self.manager.step(self.clock(), trades, self._demo_prices().copy(), mk is not None and mk.prices_fresh(),
+                              self.feed.data.candles.get("1h", {}), self.feed.candles_fresh("1h"))
+            self.manage_error = ""
+        except Exception as e:  # noqa: BLE001
+            from .settings import redact
+
+            self.manage_error = redact(f"{type(e).__name__}: {e}")[:200]
+            log.exception("trade management failed (log only; trading and safety are not affected)")
 
     def _safety_tick(self) -> None:
         """Loss limit, margin, connection and reconciliation checks. Reads cached demo-account data only (no network here)."""
@@ -233,8 +293,10 @@ class Monitor:
         for st in self.strategies:
             r = self._raw.get(st.id)
             if r is None or r["error"]:
-                rows.append(dict(n=st.id, name=st.name, signal="N/A", detail=(r or {}).get("error") or "waiting for data"))
+                rows.append(dict(n=st.id, name=st.name, signal="N/A", detail=(r or {}).get("error") or "waiting for data",
+                                 exits_paused="" if r is None else r.get("exit_block") or ""))
                 continue
+            paused = r.get("exit_block") or ""
             acts, notes, elig, paper = [], [], [], []
             for c, w in r["weights"].items():
                 d = int(np.sign(w)) if abs(w) > 1e-9 else 0
@@ -255,13 +317,14 @@ class Monitor:
                 else:
                     locked = (self.cfg.min_hold_hours or 0) - (now - pd.Timestamp(pos["entry_time"])).total_seconds() / 3600
                     exiting = pos["dir"] != d
-                    notes.append(f"{c}: " + (f"exit allowed in {_fmt_hold(locked)}" if exiting and locked > 0
+                    notes.append(f"{c}: " + (f"in position, no signal exit ({paused})" if exiting and paused
+                                              else f"exit allowed in {_fmt_hold(locked)}" if exiting and locked > 0
                                               else "exiting" if exiting else f"in {'REAL' if real else ''} position {_fmt_hold(-locked + (self.cfg.min_hold_hours or 0))}".replace("  ", " ")))
             kinds = {a for a, _ in acts}
             signal = "HOLD" if not kinds else kinds.pop() if len(kinds) == 1 else "MIXED"
             detail = ", ".join(f"{a} {c}" for a, c in acts) if acts else "no signal, no position"
             rows.append(dict(n=st.id, name=st.name, signal=signal, detail=detail + ("  |  " + "; ".join(notes) if notes else ""),
-                             eligibility="; ".join(elig), paper=("paper (simulated, no orders): " + ", ".join(paper)) if paper else ""))
+                             eligibility="; ".join(elig), exits_paused=paused, paper=("paper (simulated, no orders): " + ", ".join(paper)) if paper else ""))
         return rows
 
     def _connections(self) -> list[dict]:
@@ -284,6 +347,12 @@ class Monitor:
         else:
             demo = dict(status="not_connected", detail="keys found; demo connection not started")
         rows = [dict(name="Binance market data", **md), dict(name="Binance demo account", **demo)]
+        if self.startup is not None:
+            rows.append(dict(name="Version 2 start-up check", **self.startup.view()))
+        if self.demo_market is not None:
+            m = self.demo_market
+            rows.append(dict(name="Demo prices (for demo trades)", status="connected" if m.prices_fresh() and not m.error else "delayed" if m.prices_at is not None else "not_checked",
+                             detail=m.error or ("demo mark prices" if m.prices_at is not None else "waiting for first prices")))
         if self.safety is not None:
             h = self.safety.halted()
             rec = self.last_reconcile
@@ -318,7 +387,7 @@ class Monitor:
             pnl_unrealized=None if upnl is None else round(upnl, 2)))
 
     def _real_view(self, px) -> dict | None:
-        """Everything needed to check, per real order: did Binance receive it, quantity and price, SL/TP accepted, position on the account.
+        """Everything needed to check, per real order: did Binance receive it, quantity and price, stop-loss accepted, position on the account.
         Built from the executor's records and the cached read-only exchange read; nothing here sends or changes anything."""
         if self.executor is None or not hasattr(self.executor, "journal"):
             return None
@@ -333,7 +402,7 @@ class Monitor:
         for leg in ex.legs.values():
             if leg["state"] in ("OPEN", "CLOSING") and leg.get("qty"):
                 k = f"{leg['symbol']}|{leg['pside']}"
-                held[k] = held.get(k, 0.0) + float(leg["qty"])
+                held[k] = held.get(k, 0.0) + float(leg.get("remaining") or leg["qty"])
         positions = []
         for leg in ex.legs.values():
             if leg["state"] not in ("OPEN", "CLOSING", "PLANNED") or not leg.get("qty"):
@@ -341,15 +410,13 @@ class Monitor:
             ids = leg["ids"]
             xq = None if xpos is None else xpos.get(f"{leg['symbol']}|{leg['pside']}", 0.0)
             sl_on = None if xalgo is None else ids["S"] in xalgo
-            tp_on = None if xalgo is None else ids["T"] in xalgo
             positions.append(dict(
                 strategy=leg["name"], sid=leg["sid"], coin=leg["coin"], side="long" if leg["dir"] > 0 else "short", state=leg["state"],
                 qty=leg["qty"], entry_price=leg.get("entry_price"), notional=None if not leg.get("entry_price") else round(float(leg["qty"]) * leg["entry_price"], 2),
                 entry_order_id=leg.get("entry_order_id"), entry_status=ack(ids["E"]).get("status"),
                 stop_price=_num(leg.get("sl_price")), stop_id=ids["S"], stop_algo_id=(ack(ids["S"]).get("response") or {}).get("algoId"), stop_status=ack(ids["S"]).get("status"),
-                target_price=_num(leg.get("tp_price")), target_id=ids["T"], target_algo_id=(ack(ids["T"]).get("response") or {}).get("algoId"), target_status=ack(ids["T"]).get("status"),
-                exchange_qty=xq, stop_on_exchange=sl_on, target_on_exchange=tp_on,
-                confirmed=None if xpos is None else bool(xq is not None and abs(xq - held.get(f"{leg['symbol']}|{leg['pside']}", 0.0)) < 1e-9 and sl_on and tp_on),
+                exchange_qty=xq, stop_on_exchange=sl_on, open_qty=leg.get("remaining") or leg["qty"],
+                confirmed=None if xpos is None else bool(xq is not None and abs(xq - held.get(f"{leg['symbol']}|{leg['pside']}", 0.0)) < 1e-9 and sl_on),
                 alert=leg.get("alert")))
         orders = []
         for r in reversed(ex.journal.records[-40:]):
@@ -387,7 +454,7 @@ class Monitor:
     def _desk_view(self, now, px) -> dict:
         try:
             self._history = self._desk.history()
-            return dict(open=self._desk.open_trades(now, px), strategies=self._desk.strategies(), history_count=len(self._history),
+            return dict(open=self._desk.open_trades(now, px if self.executor is None else self._demo_prices()), strategies=self._desk.strategies(), history_count=len(self._history),
                         history_version=f"{self.feed.version}:{len(self._history)}", grade_rule=GRADE_RULE, strength_rule=STRENGTH_RULE, error="")
         except Exception as e:  # noqa: BLE001   (a display problem must never stop trading)
             log.exception("trade detail failed")
@@ -420,7 +487,7 @@ class Monitor:
         realized = sum(t.get("net_pnl") or 0.0 for t in self.book.closed)
         unreal = sum(r["pnl_usd"] or 0.0 for r in open_rows)
         start = self.s.reference_capital * len(self.strategies)
-        demo_view = self._demo_trading_view(px)
+        demo_view = self._demo_trading_view(self._demo_prices())       # demo trades: demo prices only
         if demo_view is not None:
             open_rows, recent = demo_view["open"], demo_view["recent"]
         self.last_open_rows = open_rows
@@ -436,9 +503,10 @@ class Monitor:
                           currency="USDT")),
             connections=self._connections(), demo=self._demo_view(),
             safety=None if self.safety is None else self.safety.view(self.last_reconcile),
+            manage=None if self.manager is None else dict(self.manager.view(), error=self.manage_error),
             real=self._real_view(px), paper=self._paper_view(px),
             strategies=self._strategy_rows(now), skipped=[dict(n=5, name="News trading", reason="no suitable data source")],
             open_trades=open_rows, recent_trades=recent, desk=self._desk_view(now, px), prices=dict(px),
             min_hold=self.cfg.min_hold_hours, max_hold=self.cfg.max_hold_hours, poll_seconds=self.s.poll_seconds,
-            error=self.last_cycle_error,
+            error=self.last_cycle_error or (self.startup.view()["detail"] if self.startup is not None and self.startup.result.status == "refused" else ""),
         )

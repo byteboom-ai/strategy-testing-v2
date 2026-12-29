@@ -1,4 +1,4 @@
-"""Paper-position rules: 4-24h, SL/TP immediately, no duplicates, restart safety."""
+"""Paper-position rules: 4-24h, stop-loss immediately (no take-profit), no duplicates, restart safety."""
 import json
 
 import pandas as pd
@@ -6,13 +6,14 @@ import pytest
 
 from src.config import ExecConfig
 from src.live.book import Book, Signal
+from tests.helpers import proven
 
 T0 = pd.Timestamp("2026-01-05 10:05", tz="UTC")
 H = pd.Timedelta(hours=1)
 
 
-def sig(w=1.0, atr=100.0, fresh=True, sid=1, coin="BTC", signal_time=None, carry=False, error=""):
-    return Signal(sid, f"S{sid}", "1d", signal_time or T0.floor("1D") - pd.Timedelta(days=1), {coin: w}, {coin: atr},
+def sig(w=1.0, atr=100.0, fresh=True, sid=1, coin="BTC", carry=False, error="", was=None):
+    return proven(sid, f"S{sid}", "1d", {coin: w}, {coin: atr}, T0.floor("1D") - pd.Timedelta(days=1), None if was is None else {coin: was},
                   fresh=fresh, carry=carry, error=error)
 
 
@@ -38,7 +39,7 @@ def test_one_entry_no_matter_how_often_it_is_evaluated():
         go(b, T0 + pd.Timedelta(minutes=k))
     assert len(b.positions) == 1 and len([e for e in b.events if e["kind"] == "entry"]) == 1
     p = b.positions["1:BTC"]
-    assert p["entry_price"] == 1000 and p["sl"] == pytest.approx(850) and p["tp"] == pytest.approx(1300)   # 1.5 / 3.0 x ATR 100
+    assert p["entry_price"] == 1000 and p["sl"] == pytest.approx(850) and "tp" not in p   # 1.5 x ATR 100; no take-profit
 
 
 def test_signal_exit_is_not_allowed_before_four_hours():
@@ -58,26 +59,26 @@ def test_signal_exit_needs_the_exit_signal_to_still_exist_after_four_hours():
     assert "1:BTC" in b.positions
 
 
-def test_stop_loss_and_take_profit_are_active_immediately():
+def test_the_stop_loss_is_active_immediately_and_a_big_gain_closes_nothing():
     b = book(); go(b, T0)
     go(b, T0 + pd.Timedelta(minutes=10), price=849.0)
     assert not b.positions and b.closed[-1]["reason"] == "sl"
     b2 = book(); go(b2, T0)
-    go(b2, T0 + pd.Timedelta(minutes=10), price=1301.0)
-    assert b2.closed[-1]["reason"] == "tp"
+    go(b2, T0 + 2 * H, price=1301.0, c=candles([(T0.floor("1h") + H, 1400.0, 990.0)]))                     # Version 1 took its profit here
+    assert "1:BTC" in b2.positions and not b2.closed
 
 
-def test_short_stop_loss_and_take_profit():
+def test_short_stop_loss():
     b = book(); go(b, T0, w=-1.0)
-    assert b.positions["1:BTC"]["sl"] == pytest.approx(1150) and b.positions["1:BTC"]["tp"] == pytest.approx(700)
+    assert b.positions["1:BTC"]["sl"] == pytest.approx(1150)
     go(b, T0 + pd.Timedelta(minutes=5), w=-1.0, price=1151.0)
     assert b.closed[-1]["reason"] == "sl" and b.closed[-1]["gross_pnl"] < 0
 
 
-def test_stop_loss_wins_when_a_closed_candle_touched_both():
+def test_a_closed_candle_that_touched_the_stop_closes_the_trade():
     b = book(); go(b, T0)
-    c = candles([(T0.floor("1h"), 1400.0, 800.0)])
-    go(b, T0 + pd.Timedelta(hours=1), c=c)
+    c = candles([(T0.floor("1h") + H, 1400.0, 800.0)])          # (the entry hour itself: tests/test_p1_entry_candle.py)
+    go(b, T0 + 2 * H, c=c)
     assert b.closed[-1]["reason"] == "sl"
 
 
@@ -135,8 +136,10 @@ def test_no_new_entries_on_stale_data_or_missing_prices_but_exits_still_work():
     b.step(T0, [sig()], {"BTC": 1000.0}, {}, prices_ok=False)
     assert not b.positions
     go(b, T0)
-    go(b, T0 + pd.Timedelta(hours=5), w=0.0, fresh=False)       # stale data must not trap an open position
-    assert not b.positions
+    go(b, T0 + pd.Timedelta(hours=5), w=0.0, fresh=False)       # stale data is never a "signal off" ...
+    assert "1:BTC" in b.positions
+    go(b, T0 + pd.Timedelta(hours=5), w=0.0, fresh=False, price=849.0)        # ... and never holds up the stop-loss (or the 24h limit)
+    assert not b.positions and b.closed[-1]["reason"] == "sl"
     b.step(T0 + 2 * H, [sig(error="boom")], {"BTC": 1000.0}, {})
     assert not b.positions
 
@@ -186,12 +189,13 @@ def test_existing_signals_can_be_ignored_until_a_new_one_appears():
 
 def test_carry_is_tracked_for_timing_without_price_levels():
     b = book()
-    b.step(T0, [Signal(4, "Carry", "1d", T0, {"BTC": 0.5}, {}, True, carry=True)], {"BTC": 1000.0}, {})
+    carry = lambda w: proven(4, "Carry", "1d", {"BTC": w}, {}, T0, {"BTC": 0.5}, carry=True)                      # noqa: E731
+    b.step(T0, [carry(0.5)], {"BTC": 1000.0}, {})
     p = b.positions["4:BTC"]
     assert p["side"] == "carry" and p["sl"] is None
-    b.step(T0 + pd.Timedelta(hours=2), [Signal(4, "Carry", "1d", T0, {"BTC": 0.0}, {}, True, carry=True)], {"BTC": 5000.0}, {})
+    b.step(T0 + pd.Timedelta(hours=2), [carry(0.0)], {"BTC": 5000.0}, {})
     assert "4:BTC" in b.positions                                                       # price moves never close a carry; 4h lock applies
-    b.step(T0 + pd.Timedelta(hours=4), [Signal(4, "Carry", "1d", T0, {"BTC": 0.0}, {}, True, carry=True)], {"BTC": 5000.0}, {})
+    b.step(T0 + pd.Timedelta(hours=4), [carry(0.0)], {"BTC": 5000.0}, {})
     assert not b.positions
 
 

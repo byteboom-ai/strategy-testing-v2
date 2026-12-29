@@ -62,22 +62,23 @@ class Desk:
         for leg in getattr(e, "legs", {}).values():
             if leg["state"] in ("OPEN", "CLOSING") and leg.get("entry_price"):
                 out.append(dict(leg.get("book_pos") or {}, sid=leg["sid"], name=leg["name"], coin=leg["coin"], dir=leg["dir"], entry_time=leg["entry_time"],
-                                entry_price=leg["entry_price"], qty=leg["qty"], sl=leg.get("sl_price"), tp=leg.get("tp_price"), fee=leg.get("entry_fee"),
-                                slippage=leg.get("entry_slippage_usd"), order_id=leg.get("entry_order_id"), closing=leg["state"] == "CLOSING", alert=leg.get("alert")))
+                                entry_price=leg["entry_price"], qty=leg["qty"], sl=leg.get("sl_price"), fee=leg.get("entry_fee"),
+                                funding=leg.get("funding") or 0.0, slippage=leg.get("entry_slippage_usd"), order_id=leg.get("entry_order_id"), closing=leg["state"] == "CLOSING", alert=leg.get("alert")))
         return out
 
     def open_trades(self, now, px) -> list[dict]:
+        """px must come from where the trades are: demo prices for demo trades, production prices for the paper book."""
         cfg, rows = self.m.cfg, []
         for p in self._open_positions():
             st = self._strategy(p["sid"])
             entry, q, d, ep = _ts(p["entry_time"]), float(p["qty"]), p["dir"], float(p["entry_price"])
-            cur, sl, tp = px.get(p["coin"]), ex.num(p.get("sl"), 8), ex.num(p.get("tp"), 8)
+            cur, sl = px.get(p["coin"]), ex.num(p.get("sl"), 8)
             pnl = None if cur is None else d * (cur - ep) * q
             risk = None if sl is None else abs(ep - sl) * q
             row = dict(id=f"open:{p['sid']}:{p['coin']}:{p['entry_time']}", sid=p["sid"], strategy=p["name"], coin=p["coin"], side="long" if d > 0 else "short",
-                       qty=q, notional=ex.num(q * ep, 2), entry_price=ep, price=cur, sl=sl, tp=tp, pnl=ex.num(pnl, 2),
+                       qty=q, notional=ex.num(q * ep, 2), entry_price=ep, price=cur, sl=sl, pnl=ex.num(pnl, 2),
                        pnl_pct=None if cur is None else ex.num(100 * d * (cur / ep - 1), 3), risk=ex.num(risk, 2),
-                       reward=None if tp is None else ex.num(abs(tp - ep) * q, 2), r=None if pnl is None or not risk else ex.num(pnl / risk, 2),
+                       funding=ex.num(p.get("funding"), 4), r=None if pnl is None or not risk else ex.num(pnl / risk, 2),
                        fee=ex.num(p.get("fee"), 4), slippage=ex.num(p.get("slippage"), 4), order_id=p.get("order_id"), closing=bool(p.get("closing")), alert=p.get("alert"),
                        entry_time=entry.isoformat(), held_hours=ex.num((now - entry).total_seconds() / 3600, 3),
                        min_exit=None if cfg.min_hold_hours is None else (entry + pd.Timedelta(hours=cfg.min_hold_hours)).isoformat(),
@@ -106,16 +107,16 @@ class Desk:
                                                     abs((_ts(x["exit_time"]) - close).total_seconds()) < 60), {})
             hold = n["hold"]
             entry = _ts(b.get("entry_time")) if b.get("entry_time") else close - pd.Timedelta(hours=hold or 0)
-            ep, xp, sl, tp = ex.num(t.get("entry_price"), 8), ex.num(t.get("exit_price"), 8), ex.num(b.get("sl"), 8), ex.num(b.get("tp"), 8)
+            ep, xp, sl = ex.num(t.get("entry_price"), 8), ex.num(t.get("exit_price"), 8), ex.num(b.get("sl"), 8)
             q = ex.num(t.get("qty") or (n["notional"] / ep if n["notional"] and ep else None), 8)
             risk = abs(ep - sl) * q if ep and sl and q else None
             by, st = t.get("closed_by") or "", self._strategy(n["sid"])
             row = dict(id=f"closed:{key}:{close.isoformat()}", sid=n["sid"], strategy=n["name"], coin=n["coin"], side=n["side"], qty=q, notional=ex.num(n["notional"], 2),
-                       entry_price=ep, exit_price=xp, sl=sl, tp=tp, entry_time=entry.isoformat(), exit_time=close.isoformat(), held_hours=ex.num(hold, 2),
-                       gross=ex.num(n["gross"], 4), fees=ex.num(n["fees"], 4), net=ex.num(n["net"], 4),
+                       entry_price=ep, exit_price=xp, sl=sl, entry_time=entry.isoformat(), exit_time=close.isoformat(), held_hours=ex.num(hold, 2),
+                       gross=ex.num(n["gross"], 4), fees=ex.num(n["fees"], 4), funding=ex.num(n["funding"], 4), net=ex.num(n["net"], 4),
                        net_pct=None if n["net"] is None or not n["notional"] else ex.num(100 * n["net"] / n["notional"], 3),
-                       r=None if n["net"] is None or not risk else ex.num(n["net"] / risk, 2), slippage=ex.num(t.get("entry_slippage_usd"), 4),
-                       reason=t.get("reason") or "", closed_by=by, late="recovery" in by, exit_text=ex.exit_text(t.get("reason") or "", hold, by, self.m.cfg.max_hold_hours),
+                       r=None if n["net"] is None or not risk else ex.num(n["net"] / risk, 2), slippage=ex.num(t.get("entry_slippage_usd"), 4), exit_slippage=ex.num(t.get("exit_slippage_usd"), 4),
+                       pnl_source=t.get("pnl_source") or "", reason=t.get("reason") or "", closed_by=by, late="recovery" in by, exit_text=ex.exit_text(t.get("reason") or "", hold, by, self.m.cfg.max_hold_hours),
                        order_id=t.get("entry_order_id"), exit_order_id=t.get("exit_order_id"), note=t.get("correction_note") or "")
             if st is not None:
                 row["timeframe"] = st.timeframe

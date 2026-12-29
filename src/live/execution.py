@@ -2,10 +2,10 @@
 
 NOTHING is sent. This module has no HTTP client and no network code; it only receives numbers (symbol rules, balances, mark
 prices) from callers. A separate Book instance (its own state file) makes the decisions, so paper positions and demo
-execution records never mix. Decisions (entries, SL/TP, 4-24h rules, duplicate protection by entry key) are the Book's, unchanged.
+execution records never mix. Decisions (entries, stop-loss, 4-24h rules, duplicate protection by entry key) are the Book's, unchanged.
 
-Order shapes follow Binance USD-M futures in HEDGE mode: market entry with positionSide LONG/SHORT; protective SL/TP as
-conditional (algo) orders with explicit quantity; timed / signal exits as opposite-side market orders on the same positionSide.
+Order shapes follow Binance USD-M futures in HEDGE mode: market entry with positionSide LONG/SHORT; the protective stop-loss as a
+conditional (algo) order with explicit quantity (there is no take-profit order); timed / signal exits as opposite-side market orders on the same positionSide.
 Parameter names of the algo endpoint are to be confirmed against the demo host in the first real test (Step 3).
 """
 from __future__ import annotations
@@ -26,6 +26,7 @@ log = logging.getLogger("live.execution")
 MARGIN_BUFFER = 1.05            # available margin must cover the order margin + 5%
 MAX_MARK_DEVIATION = 0.01       # entry price may differ from the exchange mark price by at most 1%
 LEVERAGE = 1.0
+ORDER_MARKER = "V2"            # last part of every client order id: how Version 2 recognises its own orders
 
 
 @dataclass(frozen=True)
@@ -65,8 +66,8 @@ def client_ids(entry_key: str) -> dict[str, str]:
     """Deterministic client order ids from the book's entry key 'sid:coin:dir:slot-iso' (<= 36 chars, allowed charset)."""
     sid, coin, d, slot = entry_key.split(":", 3)
     t = pd.Timestamp(slot).tz_convert("UTC").strftime("%y%m%d%H")
-    base = f"{sid}-{coin}-{'L' if int(d) > 0 else 'S'}-{t}"
-    return {k: f"{k}-{base}" for k in ("E", "S", "T", "X")}
+    base = f"{sid}-{coin}-{'L' if int(d) > 0 else 'S'}-{t}-{ORDER_MARKER}"
+    return {k: f"{k}-{base}" for k in ("E", "S", "X")}
 
 
 class Journal:
@@ -177,18 +178,18 @@ class DryRunBroker:
         hard = [k for k in ("min_qty", "min_notional", "step_ok", "mark_deviation_ok") if not checks[k]]
         side, pside = ("BUY", "LONG") if d > 0 else ("SELL", "SHORT")
         close_side = "SELL" if d > 0 else "BUY"
-        slp, tpp = r.price_round(p["sl"]), r.price_round(p["tp"])
-        sane = (slp < Decimal(repr(price)) < tpp) if d > 0 else (tpp < Decimal(repr(price)) < slp)
-        checks["sl_tp_on_correct_sides"] = bool(sane)
+        slp = r.price_round(p["sl"])
+        sane = slp > 0 and (Decimal(repr(price)) - slp) * d > 0
+        checks["stop_on_correct_side"] = bool(sane)
         if not sane:
-            hard.append("sl_tp_on_correct_sides")
+            hard.append("stop_on_correct_side")
         status = "BLOCKED" if hard else "DRY_NOT_SENT"
         why = ("failed: " + ", ".join(hard)) if hard else \
               ("" if checks["margin_ok_real_account"] else "would be refused by the balance check on the real (empty) demo wallet")
         entry = {"symbol": sym, "side": side, "positionSide": pside, "type": "MARKET", "quantity": _fmt(qty),
                  "newOrderRespType": "RESULT", "newClientOrderId": ids["E"]}
         self.j.add(self._rec(now, "entry", p, entry, status, why, checks=checks, notional=round(notional, 2), ref_price=price,
-                             hold_rule="SL/TP active immediately; signal exit not before 4h; forced close at 24h"))
+                             hold_rule="stop-loss active immediately; signal exit not before 4h; forced close at 24h"))
         if hard:
             return
         base = {"algoType": "CONDITIONAL", "symbol": sym, "side": close_side, "positionSide": pside, "quantity": _fmt(qty),
@@ -196,9 +197,6 @@ class DryRunBroker:
         self.j.add(self._rec(now, "stop_loss", p, dict(base, type="STOP_MARKET", triggerPrice=_fmt(slp), clientAlgoId=ids["S"]),
                              "DRY_NOT_SENT", "placed right after the entry fill; protects the position at once",
                              sl_distance_atr_mult=1.5))
-        self.j.add(self._rec(now, "take_profit", p, dict(base, type="TAKE_PROFIT_MARKET", triggerPrice=_fmt(tpp),
-                                                         clientAlgoId=ids["T"]), "DRY_NOT_SENT", "placed with the stop-loss",
-                             tp_distance_atr_mult=3.0))
         self.legs[p["key"]] = dict(ids=ids, symbol=sym, qty=_fmt(qty), pside=pside, close_side=close_side)
 
     # ---------------------------------------------------------------- exit
@@ -208,20 +206,12 @@ class DryRunBroker:
             return                                          # the entry was blocked / deferred: nothing to close
         ids, reason = leg["ids"], rec["reason"]
         info = dict(held_hours=rec["hold_hours"], book_reason=reason)
-        if reason in ("sl", "tp"):
-            # the exchange-side conditional order does this; the other one is cancelled
-            other = ids["T"] if reason == "sl" else ids["S"]
-            self.j.add(dict(time=pd.Timestamp(now).isoformat(), client_id=f"CANCEL-{other}", kind="cancel_sibling",
-                            strategy=rec["name"], sid=rec["sid"], coin=rec["coin"], position_key=rec["key"],
-                            request={"symbol": leg["symbol"], "origClientAlgoId": other}, status="DRY_NOT_SENT",
-                            reason=f"{'stop-loss' if reason == 'sl' else 'take-profit'} triggered on the exchange; cancel the sibling",
-                            **info))
-            return
-        for tag, oid in (("S", ids["S"]), ("T", ids["T"])):
-            self.j.add(dict(time=pd.Timestamp(now).isoformat(), client_id=f"CANCEL-{oid}", kind="cancel_protective",
-                            strategy=rec["name"], sid=rec["sid"], coin=rec["coin"], position_key=rec["key"],
-                            request={"symbol": leg["symbol"], "origClientAlgoId": oid}, status="DRY_NOT_SENT",
-                            reason="position closing: remove protective order", **info))
+        if reason == "sl":
+            return                                          # the exchange-side stop-loss does this by itself: nothing to send
+        self.j.add(dict(time=pd.Timestamp(now).isoformat(), client_id=f"CANCEL-{ids['S']}", kind="cancel_protective",
+                        strategy=rec["name"], sid=rec["sid"], coin=rec["coin"], position_key=rec["key"],
+                        request={"symbol": leg["symbol"], "origClientAlgoId": ids["S"]}, status="DRY_NOT_SENT",
+                        reason="position closing: remove the stop-loss", **info))
         order = {"symbol": leg["symbol"], "side": leg["close_side"], "positionSide": leg["pside"], "type": "MARKET",
                  "quantity": leg["qty"], "newOrderRespType": "RESULT", "newClientOrderId": ids["X"]}
         self.j.add(dict(time=pd.Timestamp(now).isoformat(), client_id=ids["X"], kind="exit", strategy=rec["name"], sid=rec["sid"],

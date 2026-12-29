@@ -1,12 +1,12 @@
-"""Replacement-protection drill (Binance DEMO only): does Binance accept NEW stop-loss / take-profit orders (fresh client ids) after the
-original ones were cancelled, and does our recovery code handle old and new ids correctly?
+"""Replacement-protection drill (Binance DEMO only): does Binance accept a NEW stop-loss order (fresh client id) after the
+original one was cancelled, and does our recovery code handle old and new ids correctly?
 
 This is the one exchange behaviour the exit-recovery flow depends on and that was only ever tested against the fake exchange.
 
-One tiny BTCUSDT long (strategy id 98, own folder state/demo_exec_replace_drill/, own SafetyGuard in that folder - the production HALT.json
+One tiny BTCUSDT long (strategy id 98, own folder state_v2/demo_exec_replace_drill/, own SafetyGuard in that folder - the production HALT.json
 and safety_alerts.json are never read for decisions or written) goes through, in ONE run:
-  1 open        entry + original SL/TP (same executor code as strategies), confirmed on Binance
-  2 replace     cancel both originals, then the REAL ``_ensure_protection`` puts them back with fresh client ids (full size)
+  1 open        entry + original stop-loss (same executor code as strategies), confirmed on Binance
+  2 replace     cancel the original, then the REAL ``_ensure_protection`` puts it back with a fresh client id (full size)
   3 reconcile   a fresh executor built from the files runs the real recovery with every write blocked (old + new ids)
   4 resize      the REAL ``_ensure_protection`` for a smaller size (replace wrong-size orders), then back to full size
   5 failure     original-style failure path: cancel, stop trigger on the WRONG side, the REAL ``_exit_trouble`` -> expect a refusal, a critical
@@ -15,7 +15,7 @@ and safety_alerts.json are never read for decisions or written) goes through, in
 Everything runs inside try/finally: whatever happens, the drill position is closed again and the account is checked flat.
 
 Every write the drill makes goes through a Tape: it records each attempt and refuses any kind a step does not allow (steps 2-5 may only
-cancel / place stop / place take-profit; never a market entry or exit).
+cancel / place a stop; never a market entry or exit).
 """
 from __future__ import annotations
 
@@ -27,14 +27,15 @@ import pandas as pd
 
 from . import first_trade
 from . import restart_drill as rd
+from .execution import ORDER_MARKER
 from .executor import DemoExecutor
 from .orders import ALGO, ExecutionDisabled, OrderClient
 from .safety import SafetyGuard
 
 SID, COIN, KEY, FOLDER = 98, "BTC", "98:BTC", "demo_exec_replace_drill"
 SYMBOL = "BTCUSDT"
-FRESH_ID = re.compile(r"^[ST]\d+-98-BTC-L-\d{8}$")
-PROTECTION_ONLY = {"cancel", "stop", "take_profit"}
+FRESH_ID = re.compile(r"^S\d+-98-BTC-L-\d{8}-V2$")
+PROTECTION_ONLY = {"cancel", "stop"}
 
 
 def drill_folder(state_dir: Path) -> Path:
@@ -42,7 +43,7 @@ def drill_folder(state_dir: Path) -> Path:
 
 
 def make_guard(settings) -> SafetyGuard:
-    """The drill's OWN safety guard (its halt / alerts live inside the drill folder, never in state/HALT.json)."""
+    """The drill's OWN safety guard (its halt / alerts live inside the drill folder, never in state_v2/HALT.json)."""
     d = drill_folder(settings.state_dir) / "safety"
     d.mkdir(parents=True, exist_ok=True)
     return SafetyGuard(d, loss_limit=settings.loss_limit)
@@ -113,7 +114,7 @@ def preflight(ex: DemoExecutor, guard: SafetyGuard, prod_guard: SafetyGuard, now
         out.append("the drill's own guard has an uncleared alert: " + "; ".join(guard.alerts()))
     if KEY in ex.legs:
         out.append(f"a drill leg already exists ({ex.legs[KEY]['state']}); run `cleanup`")
-    eid = f"E-{SID}-{COIN}-L-{now.strftime('%y%m%d%H')}"
+    eid = f"E-{SID}-{COIN}-L-{now.strftime('%y%m%d%H')}-{ORDER_MARKER}"
     if ex.journal.get(eid) is not None:
         out.append(f"the entry id {eid} was already used in this clock hour; wait for the next hour")
     return out
@@ -124,8 +125,8 @@ def plan(ex: DemoExecutor, price: float, wrong_side_pct: float = 0.02) -> dict:
     r = ex.rules[SYMBOL]
     half = r.qty_down(float(Decimal(pl["qty"]) / 2))
     pl.update(half_qty=str(half), wrong_side_stop=round(price * (1 + wrong_side_pct), 1),
-              market_orders=2, protective_orders_placed="2 original + 2 (full) + 2 (half) + 2 (full again) + 1-2 (failure step) = 9-10",
-              protective_orders_cancelled="up to 8")
+              market_orders=2, protective_orders_placed="1 original + 1 (full) + 1 (half) + 1 (full again) + 1-2 (failure step) = 5-6",
+              protective_orders_cancelled="up to 5")
     return pl
 
 
@@ -176,9 +177,9 @@ class ReplacementDrill:
         ex = self.ex
         pl = first_trade.plan(ex, price)
         p = dict(key=KEY, sid=SID, name="Replacement drill", coin=COIN, dir=1, side="long", entry_price=price, notional=pl["notional"],
-                 sl=pl["sl"], tp=pl["tp"], carry=False, manual=True, entry_time=now.isoformat(),
+                 sl=pl["sl"], carry=False, manual=True, entry_time=now.isoformat(),
                  entry_key=f"{SID}:{COIN}:1:{now.floor('1h').isoformat()}")
-        self.say(f"1. open: BUY LONG {pl['qty']} {SYMBOL} (~{pl['notional']} USDT) with the original stop {pl['sl']} / target {pl['tp']}")
+        self.say(f"1. open: BUY LONG {pl['qty']} {SYMBOL} (~{pl['notional']} USDT) with the original stop {pl['sl']}")
         self.tape.allowed = None
         opened = ex.open_leg(p, now)
         leg = ex.legs.get(KEY)
@@ -186,53 +187,45 @@ class ReplacementDrill:
             self.chk("open", "entry completed safely", False, (leg or {}).get("state", "no leg left"))
             return False
         v = first_trade.verify_on_exchange(ex, leg, self.sleep)
-        self.chk("open", "position and both original protective orders confirmed active on Binance", v["ok"],
-                 f"position {v['position_qty']}; stop {v['sl']['status']} algoId {v['sl']['algo_id']}; target {v['tp']['status']} algoId {v['tp']['algo_id']}")
-        self.result["original_ids"] = dict(S=leg["ids"]["S"], T=leg["ids"]["T"])
+        self.chk("open", "position and the original stop-loss confirmed active on Binance", v["ok"],
+                 f"position {v['position_qty']}; stop {v['sl']['status']} algoId {v['sl']['algo_id']}")
+        self.result["original_id"] = leg["ids"]["S"]
         self.full = Decimal(str(leg["qty"]))
         return v["ok"]
 
     # ------------------------------------------------------------------ verification of "what protection is on Binance now"
-    def verify_protection(self, step: str, label: str, old_ids: dict, qty: Decimal) -> bool:
+    def verify_protection(self, step: str, label: str, old: str, qty: Decimal) -> bool:
         ex, leg = self.ex, self.leg
-        new = dict(S=leg["ids"]["S"], T=leg["ids"]["T"])
-        ok = True
-        ok &= self.chk(step, f"{label}: fresh client ids are new and well-formed", all(new[w] != old_ids[w] and FRESH_ID.match(new[w]) for w in "ST"),
-                       f"S {old_ids['S']} -> {new['S']}; T {old_ids['T']} -> {new['T']}")
-        trig = dict(S=float(leg["sl_price"]), T=float(leg["tp_price"]))
-        for w, name in (("S", "stop-loss"), ("T", "take-profit")):
-            body = self.poll(lambda: (lambda b: b if b and str(b.get("algoStatus") or b.get("status") or "").upper() == "NEW" else None)(self.algo(new[w]))) or {}
-            ok &= self.chk(step, f"{label}: replacement {name} is active (NEW) on Binance", body, f"{new[w]} status {self.status(new[w])} algoId {body.get('algoId')}")
-            q = body.get("quantity")
-            ok &= self.chk(step, f"{label}: replacement {name} quantity equals the intended remaining size", q is not None and self.ex._same_qty(q, qty),
-                           f"order quantity {q}, intended {qty}")
-            tp = body.get("triggerPrice")
-            ok &= self.chk(step, f"{label}: replacement {name} trigger price unchanged", tp is not None and abs(float(tp) - trig[w]) < 1e-6, f"{tp} vs {trig[w]}")
+        new, want = leg["ids"]["S"], float(leg["sl_price"])
+        ok = self.chk(step, f"{label}: the fresh client id is new and well-formed", new != old and FRESH_ID.match(new), f"{old} -> {new}")
+        body = self.poll(lambda: (lambda b: b if b and str(b.get("algoStatus") or b.get("status") or "").upper() == "NEW" else None)(self.algo(new))) or {}
+        ok &= self.chk(step, f"{label}: the replacement stop-loss is active (NEW) on Binance", body, f"{new} status {self.status(new)} algoId {body.get('algoId')}")
+        q, trig = body.get("quantity"), body.get("triggerPrice")
+        ok &= self.chk(step, f"{label}: its quantity equals the intended remaining size", q is not None and self.ex._same_qty(q, qty), f"order quantity {q}, intended {qty}")
+        ok &= self.chk(step, f"{label}: its trigger price is unchanged", trig is not None and abs(float(trig) - want) < 1e-6, f"{trig} vs {want}")
         pos = self.poll(lambda: (lambda p: p if p is not None and abs(p - float(self.full)) < 1e-9 else None)(self.position()))
         ok &= self.chk(step, f"{label}: the position itself is unchanged", pos is not None, f"Binance shows {self.position()}, expected {self.full}")
-        for w in "ST":
-            st = self.status(old_ids[w])
-            ok &= self.chk(step, f"{label}: the old {w} id is no longer active", st != "NEW", f"{old_ids[w]} status {st}")
-        listed = self.poll(lambda: (lambda v: sorted(a.get("clientAlgoId") for a in v["algo"]) == sorted(new.values()) or None)(rd.exchange_view(ex)))
-        ok &= self.chk(step, f"{label}: Binance lists exactly the two new conditional orders, nothing else", listed,
+        st = self.status(old)
+        ok &= self.chk(step, f"{label}: the old stop id is no longer active", st != "NEW", f"{old} status {st}")
+        listed = self.poll(lambda: (lambda v: [a.get("clientAlgoId") for a in v["algo"]] == [new] or None)(rd.exchange_view(ex)))
+        ok &= self.chk(step, f"{label}: Binance lists exactly the one new conditional order, nothing else", listed,
                        f"listed {sorted(a.get('clientAlgoId') for a in rd.exchange_view(ex)['algo'])}")
-        ok &= self.chk(step, f"{label}: our record shows both NEW, old ids kept in history, no restore pending",
-                       leg["protect"] == dict(S="NEW", T="NEW") and set(old_ids.values()) <= set(leg.get("old_ids", [])) and not leg.get("restoring"),
+        ok &= self.chk(step, f"{label}: our record shows it NEW, the old id kept in history, no restore pending",
+                       leg["protect"] == dict(S="NEW") and old in leg.get("old_ids", []) and not leg.get("restoring"),
                        f"protect {leg['protect']}, old_ids {leg.get('old_ids')}, restoring {leg.get('restoring')}")
         jr = {r["client_id"]: r for r in ex.journal.records}
-        ok &= self.chk(step, f"{label}: journal holds an acknowledged record for each new id", all(jr.get(new[w], {}).get("status") == "ACK" for w in "ST"),
-                       {new[w]: jr.get(new[w], {}).get("status") for w in "ST"})
+        ok &= self.chk(step, f"{label}: journal holds an acknowledged record for the new id", jr.get(new, {}).get("status") == "ACK", jr.get(new, {}).get("status"))
         return bool(ok)
 
-    # ------------------------------------------------------------------ step 2: cancel originals, restore full size with fresh ids
+    # ------------------------------------------------------------------ step 2: cancel the original, restore full size with a fresh id
     def replace_full(self) -> bool:
         ex, leg = self.ex, self.leg
-        self.say("2. replace (full size): cancel both original protective orders, then the real restore path with fresh ids")
-        old = dict(S=leg["ids"]["S"], T=leg["ids"]["T"])
+        self.say("2. replace (full size): cancel the original stop-loss, then the real restore path with a fresh id")
+        old = leg["ids"]["S"]
         self.tape.allowed = PROTECTION_ONLY
         n0 = self.tape.mark()
-        res = {w: ex._cancel(leg, w) for w in "ST"}
-        c = self.chk("replace", "both original protective orders cancelled", all(v == "cancelled" for v in res.values()), res)
+        res = ex._cancel(leg)
+        c = self.chk("replace", "the original stop-loss is cancelled", res == "cancelled", res)
         ok = ex._ensure_protection(leg, self.full)
         c &= self.chk("replace", "restore reports success", ok, f"writes: {self.tape.kinds_since(n0)}")
         c &= self.chk("replace", "no market entry or exit order was sent", not ({"entry", "exit"} & set(self.tape.kinds_since(n0))), self.tape.kinds_since(n0))
@@ -240,14 +233,14 @@ class ReplacementDrill:
         return bool(c)
 
     # ------------------------------------------------------------------ step 3: reconcile as a fresh process would
-    def reconcile_fresh(self, step: str, label: str, old_ids: dict) -> bool:
+    def reconcile_fresh(self, step: str, label: str, old: str) -> bool:
         self.say(f"3. reconcile ({label}): a fresh executor built from the files, every write blocked")
         tape = Tape()
         before = protected_files(self.settings.state_dir)
         e2 = build(self.settings, self.rules, self.guard, tape, write_blocked=True, transport=self.transport, sleep=self.sleep)
         leg = e2.legs.get(KEY)
-        ok = self.chk(step, f"{label}: restarted executor loads the drill leg with the NEW ids",
-                      leg is not None and leg["state"] in ("OPEN", "CLOSING") and FRESH_ID.match(leg["ids"]["S"]) and FRESH_ID.match(leg["ids"]["T"]),
+        ok = self.chk(step, f"{label}: restarted executor loads the drill leg with the NEW id",
+                      leg is not None and leg["state"] in ("OPEN", "CLOSING") and FRESH_ID.match(leg["ids"]["S"]),
                       f"{leg and leg['state']} {leg and leg['ids']}")
         if not leg:
             return False
@@ -255,11 +248,11 @@ class ReplacementDrill:
         view = rd.exchange_view(e2)
         rec = e2.reconcile_and_repair(view["state"], self.ex._now())
         bad = [(f.kind, f.text) for f in rec.findings if f.severity in ("warn", "halt")]
-        ok &= self.chk(step, f"{label}: reconciliation finds no warning (old cancelled ids are not reported, new ids are recognised)", rec.ok and not bad, bad or "no findings")
+        ok &= self.chk(step, f"{label}: reconciliation finds no warning (the old cancelled id is not reported, the new id is recognised)", rec.ok and not bad, bad or "no findings")
         ok &= self.chk(step, f"{label}: reconciliation sent nothing and tried to send nothing", not tape.writes, tape.writes)
-        ok &= self.chk(step, f"{label}: the new ids are the ones Binance lists", sorted(a.get("clientAlgoId") for a in view["algo"]) == sorted([leg["ids"]["S"], leg["ids"]["T"]]),
+        ok &= self.chk(step, f"{label}: the new id is the one Binance lists", [a.get("clientAlgoId") for a in view["algo"]] == [leg["ids"]["S"]],
                        sorted(a.get("clientAlgoId") for a in view["algo"]))
-        ok &= self.chk(step, f"{label}: the old ids are not on Binance's active list", not ({a.get("clientAlgoId") for a in view["algo"]} & set(old_ids.values())), old_ids)
+        ok &= self.chk(step, f"{label}: the old id is not on Binance's active list", old not in {a.get("clientAlgoId") for a in view["algo"]}, old)
         ok &= self.chk(step, f"{label}: paper state, strategy records and production halt/alerts unchanged", protected_files(self.settings.state_dir) == before,
                        "protected files identical")
         return bool(ok)
@@ -271,7 +264,7 @@ class ReplacementDrill:
         self.say(f"4. resize: protection for {half} (smaller than the position), then back to {self.full}")
         ok = True
         for label, qty in (("smaller size", half), ("full size again", self.full)):
-            old = dict(S=leg["ids"]["S"], T=leg["ids"]["T"])
+            old = leg["ids"]["S"]
             self.tape.allowed = PROTECTION_ONLY
             n0 = self.tape.mark()
             good = ex._ensure_protection(leg, qty)
@@ -286,11 +279,11 @@ class ReplacementDrill:
         ex, leg, guard = self.ex, self.leg, self.guard
         self.say(f"5. failed replacement: stop trigger deliberately on the wrong side ({wrong_stop}); the real failure handler runs")
         good_sl = leg["sl_price"]
-        old = dict(S=leg["ids"]["S"], T=leg["ids"]["T"])
+        old = leg["ids"]["S"]
         self.tape.allowed = PROTECTION_ONLY
         n0 = self.tape.mark()
-        res = {w: ex._cancel(leg, w) for w in "ST"}
-        ok = self.chk("failure", "both protective orders cancelled (as the exit flow does before selling)", all(v == "cancelled" for v in res.values()), res)
+        res = ex._cancel(leg)
+        ok = self.chk("failure", "the stop-loss is cancelled (as the exit flow does before selling)", res == "cancelled", res)
         leg["state"], leg["sl_price"] = "CLOSING", wrong_stop
         ex._save()
         ex._exit_trouble(leg, self.ex._now(), "drill: simulated exit failure")
@@ -306,7 +299,7 @@ class ReplacementDrill:
         rejected = leg["protect"].get("S") == "MISSING"
         if not rejected:                                                       # accepted but still waiting: do not leave a wrong-side stop behind
             self.chk("failure", "NOTE: Binance accepted the wrong-side stop without firing it", True, f"status {s_state}; it is cancelled before going on")
-            ex._cancel(leg, "S")
+            ex._cancel(leg)
         else:
             ok &= self.chk("failure", "the replacement stop was REFUSED and recorded as MISSING", True, f"protect {leg['protect']}")
             al = guard.alerts().get(KEY, {}).get("text", "")
@@ -362,7 +355,7 @@ class ReplacementDrill:
         crashed = None
         try:
             if self.open(price, now):
-                old0 = dict(self.result["original_ids"])
+                old0 = self.result["original_id"]
                 self.replace_full()
                 if not self.fired:
                     self.reconcile_fresh("reconcile", "after full-size replacement", old0)
@@ -403,7 +396,7 @@ class ReplacementDrill:
 def status(ex: DemoExecutor, guard: SafetyGuard) -> dict:
     v = rd.exchange_view(ex)
     leg = ex.legs.get(KEY)
-    return dict(leg=None if not leg else {k: leg.get(k) for k in ("state", "qty", "entry_price", "sl_price", "tp_price", "protect", "ids", "old_ids", "alert")},
+    return dict(leg=None if not leg else {k: leg.get(k) for k in ("state", "qty", "entry_price", "sl_price", "protect", "ids", "old_ids", "alert")},
                 positions=v["positions"], conditional=[(a.get("clientAlgoId"), a.get("algoId"), a.get("triggerPrice")) for a in v["algo"]],
                 open_orders=len(v["open_orders"]), drill_halt=guard.halted(), drill_alerts=guard.alerts())
 

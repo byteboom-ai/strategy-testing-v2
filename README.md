@@ -105,12 +105,46 @@ Things to keep in mind:
 
 The Binance download functions are tested against a fake exchange only; they have not been run against Binance yet. `download_data.py` prints a `!!` line when the history it gets is shorter than requested.
 
+## Version 2: separate from Version 1
+
+This folder is **Version 2**. Version 1 runs from its own folder and must never be touched from here.
+
+| | Version 1 | Version 2 |
+|---|---|---|
+| Keys file | `.env` | `.env.v2` (names start with `V2_`; Version 1's names are ignored) |
+| Settings file | - | `config/v2.toml` (no secrets) |
+| State folder | `state/` | `state_v2/`, marked with `V2_INSTANCE.json`; a folder without that mark is refused |
+| Dashboard | port 8765 | port 8766 (8765 is refused) |
+| Binance demo account | its own | a **second, separate** demo account |
+| Order ids | `S-1-BTC-L-26122210` | the same plus `-V2` |
+| Docker / deploy folder | `~/bot` | `strategy-bot-v2`, `~/bot-v2` |
+
+* **First start ever**: the demo account must be empty (no positions, no orders). The result is saved in `state_v2/V2_INSTANCE.json`, so it is asked once only.
+* **Every later start**: Version 2 compares the account with its own records. Its own open trades are fine. A position or order it cannot
+  explain stops trading (exit code 2 or "STOPPED" on the page); nothing is closed or cancelled by guesswork.
+* **Two prices, never mixed**: strategy signals and the paper book use production **market data** (public, no key). Everything about a
+  demo trade (size, stop checks, open profit) uses **demo** prices. The only place both are used is the check that they differ by less than 1%.
+* Orders can only go to `demo-fapi.binance.com`.
+
+Design notes, and what was checked on the demo exchange, on the fake exchange only, or is only planned (Close Everything): [docs/V2_DESIGN.md](docs/V2_DESIGN.md).
+
+**Trade management, part 1 (log only).** While demo execution is on, V2 tracks every open trade (best price, largest profit seen, pullback, distance to
+the stop), calculates RSI, MACD, ADX, ATR, EMA 20/50, Rate of Change and relative volume on completed 1-hour candles, and writes a *trigger* to
+`state_v2/triggers.jsonl` when an evaluation would be needed: profit first reaches +1/+2/+3%, a sharp pullback or adverse move, unusual volatility,
+or weakening momentum. It calls no AI, moves no stop and sends no order. Settings: `[manage]` in `config/v2.toml`. Details and limits:
+`docs/V2_DESIGN.md`, section 10.
+
+**Trade management, part 2 (records only).** A *mock* advisor with fixed rules answers each trigger with HOLD, UPDATE_STOP_LOSS or EXIT. Python checks
+every answer (format, contradictions, age, the 4-hour rule, and that a stop only moves in the trade's favour, on the price grid, away from the price) and
+writes the result to `state_v2/decisions.jsonl` as "would do". Nothing is executed and no real AI is called: `[ai] mode` accepts only `off` or `mock`.
+Details and limits: `docs/V2_DESIGN.md`, section 11.
+
 ## Live monitoring dashboard (monitor mode: no orders)
 
 Real-time Binance **public** market data -> the nine strategies' signals -> paper positions that follow the 4-24h rule -> a
 simple dashboard. No API key is needed and **no orders are placed** in this version.
 
-    python scripts/run_live.py              # dashboard at http://127.0.0.1:8765
+    python scripts/run_live.py              # dashboard at http://127.0.0.1:8766
     python scripts/run_live.py --once       # one cycle, text summary, no server
 
 The page shows only: account balance and total P&L; connection status (Binance market data, Binance demo);
@@ -120,53 +154,59 @@ completed trades with profit or loss. Until a demo account is connected the bala
 
 How it behaves
 * Candles are only re-downloaded when a new one has closed; signals only ever use closed candles. Prices refresh every 20 s.
-* Same rules as the backtest: stop-loss 1.5 x ATR and take-profit 3 x ATR active immediately; a signal exit only after 4 h and only
-  if the exit signal still exists; anything still open after 24 h is closed; after a time/SL/TP exit a new trade may open from the next hour.
+* Entries are as in the backtest. Exits: stop-loss 1.5 x ATR, active immediately (only prices after the entry fill count); a signal exit only after 4 h and only if a valid, completed
+  candle says the signal is off; anything still open after 24 h is closed; after a stop or 24 h exit a new trade may open from the next hour.
+  **Version 2 has no take-profit.** The saved backtest still had one (3 x ATR), so the two are not exactly comparable.
+* Missing, old, broken or failed market data is never read as "signal off" (`src/live/signals.py`). The Strategies tab then shows
+  "Signal exits paused" with the reason. The stop-loss and the 24 h limit keep working.
 * One position per strategy and coin; one entry per strategy, coin, direction and hour (the key is stored, so repeated polls,
   double signals and restarts cannot open the same trade twice). No new entries while data is stale or prices are missing.
-* State is saved atomically in `state/live_state.json` and reloaded on start; stop-loss, take-profit and the 24 h limit are
+* State is saved atomically in `state_v2/live_state.json` and reloaded on start; stop-loss and the 24 h limit are
   re-checked against the candles that closed while the app was off. A damaged state file is moved aside, never overwritten.
 * Network errors: short retries (1 s), the old data stays in use, the connection row shows "Delayed" or "Down", and the next poll tries again.
 * Starting a second copy fails because the port is already taken.
 
-Credentials: copy `.env.example` to `.env` (git-ignored) or set real environment variables
-(`BINANCE_DEMO_API_KEY`, `BINANCE_DEMO_API_SECRET`, plus the demo endpoint URLs). Keys are never shown on the page, never in the API response and are redacted from logs; the page
+Credentials: copy `.env.v2.example` to `.env.v2` (git-ignored) or set real environment variables
+(`V2_BINANCE_DEMO_API_KEY`, `V2_BINANCE_DEMO_API_SECRET`, plus the demo endpoint URLs). Keys are never shown on the page, never in the API response and are redacted from logs; the page
 only shows "API keys not set" or "keys found". The server has no endpoint that can trade or change settings.
 
 
 ## Binance demo connection (read-only)
 The dashboard also reads the **Binance Demo** account balances (spot `https://demo-api.binance.com/api`, USD-M futures
-`https://demo-fapi.binance.com`). Set `BINANCE_TRADING_MODE=demo` plus the two key variables in `.env`. Only those demo hosts are
+`https://demo-fapi.binance.com`). Set `V2_BINANCE_TRADING_MODE=demo` plus the two key variables in `.env.v2`. Only those demo hosts are
 accepted (production hosts are rejected, no fallback), only allow-listed read-only GET requests exist in the code, and this version
 cannot place or cancel orders, change positions or transfer funds. See `src/live/demo.py` and `tests/test_live_demo.py`.
 
 ## Demo execution - dry run (Step 2)
-`EXECUTION_MODE=dryrun` builds and journals the orders that *would* be sent to Binance Demo futures (hedge mode, 1x), sized as
-futures equity / 9, checked against the exchange's symbol rules, with SL/TP and the 4-24h rules. **Nothing is sent**: `src/live/execution.py`
-contains no network code. Its records live in `state/demo_dryrun/` (separate from the paper state). `python scripts/dryrun_report.py`
+`V2_EXECUTION_MODE=dryrun` builds and journals the orders that *would* be sent to Binance Demo futures (hedge mode, 1x), sized as
+futures equity / 9, checked against the exchange's symbol rules, with a stop-loss and the 4-24h rules. **Nothing is sent**: `src/live/execution.py`
+contains no network code. Its records live in `state_v2/demo_dryrun/` (separate from the paper state). `python scripts/dryrun_report.py`
 shows what would be sent right now.
 
 ## Safety layer (emergency stop, loss protection, restart recovery)
-`src/live/safety.py`. A **halt** (file `state/HALT.json`) stops NEW demo entries; exits, SL/TP and the 4-24h rules keep working. It survives
+`src/live/safety.py`. A **halt** (file `state_v2/HALT.json`) stops NEW demo entries; exits, stop-losses and the 4-24h rules keep working. It survives
 restarts and is cleared by `python scripts/emergency_stop.py resume --yes`. Two kinds clear themselves once the cause is gone:
 a reconciliation halt (3 clean comparisons in a row, at least 2 minutes after the halt) and a connection halt (the account
 reachable again for 2 minutes); the daily loss baseline is kept. Every other halt needs a person. Automatic halts: daily loss >= 2% of futures equity
-(`DAILY_LOSS_LIMIT`), free margin < 5%, demo account unreachable > 10 min, repeated order errors, or a reconciliation finding that needs
+(`daily_loss_limit` in `config/v2.toml`), free margin < 5%, demo account unreachable > 10 min, repeated order errors, or a reconciliation finding that needs
 a human. `emergency_stop.py halt|status|resume|flatten-plan` works even if the dashboard hangs. This version sends no orders, so
 `flatten-plan` only lists what a close-everything would need.
 
 ## Demo order execution (built, OFF by default)
-`src/live/orders.py` (the only code that can send an order; strict validation), `src/live/executor.py` (entry -> SL/TP from the real fill ->
-exit, write-ahead journal, duplicate protection, restart recovery). Orders can only be sent when `EXECUTION_MODE=demo`,
-`BINANCE_TRADING_MODE=demo` and `python scripts/arm_execution.py arm --symbols BTCUSDT --yes` has been run (symbols and size caps).
+`src/live/orders.py` (the only code that can send an order; strict validation), `src/live/executor.py` (entry -> stop-loss from the real fill ->
+exit, write-ahead journal, duplicate protection, restart recovery). Orders can only be sent when `V2_EXECUTION_MODE=demo`,
+`V2_BINANCE_TRADING_MODE=demo`, the first-start check has passed and `python scripts/arm_execution.py arm --symbols BTCUSDT --yes` has been run (symbols and size caps).
 The first test is one minimum-size BTC trade: `python scripts/first_test_trade.py` (plan only) / `--yes-place-demo-order`.
-Trade database: `state/demo_exec/trades.db` (SQLite: `trades`, `orders`, `safety_events`, view `strategy_summary`) is a permanent copy of the
-JSON records for reading and sharing; the bot never reads it. `python scripts/export_trades_db.py` writes a shareable copy to `exports/trades.db`.
+Several strategies share one Binance position per coin and side. Each trade keeps its own quantity record, and nothing larger than what is still
+open of that trade is ever sent (see `docs/V2_DESIGN.md`, section 5). The profit of a trade comes from its own fills, fees and share of the funding
+(`src/live/accounting.py`), never from Binance's "realized profit", which is measured from the average price of all strategies together.
+Trade database: `state_v2/demo_exec/trades.db` (SQLite: `trades`, `orders`, `safety_events`, view `strategy_summary`) is a permanent copy of the
+JSON records for reading and sharing; the bot never reads it. `python scripts/export_trades_db.py` writes a shareable copy to `exports/trades_v2.db`.
 
 Emergency stop: `python scripts/emergency_stop.py halt|status|resume --yes|flatten-plan`.
 
 ## Strategy results panel (display only)
-The dashboard has a "Strategy results" table: per strategy closed trades, win rate, net P&L after fees, average per trade, open trades,
-how trades closed (stop-loss / take-profit / signal / 24h limit), the backtest next to it, and a verdict that only appears after 10
+The dashboard has a "Strategy results" table: per strategy closed trades, win rate, net P&L after fees and funding, average per trade, open trades,
+how trades closed (stop-loss / signal / 24h limit), the backtest next to it, and a verdict that only appears after 10
 closed trades. Source: real demo fills when demo execution is on, otherwise the paper book. Manual test trades are excluded.
 Downloads: `/api/results.csv` and `/api/results.txt` (read-only). Code: `src/live/results.py`; it never writes trade records or sends orders.

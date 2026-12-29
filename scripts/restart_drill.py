@@ -1,12 +1,12 @@
-"""Restart-recovery drill on Binance DEMO. NEVER run without approval. Isolated from strategies (own folder state/demo_exec_drill/).
+"""Restart-recovery drill on Binance DEMO. NEVER run without approval. Isolated from strategies (own folder state_v2/demo_exec_drill/).
 
     python scripts/restart_drill.py plan                 # nothing is sent: shows the drill, the pre-flight check and the position size
     python scripts/restart_drill.py status               # read-only: the drill's own record + what the exchange shows
-    EXECUTION_MODE=demo python scripts/restart_drill.py open --yes-place-demo-order     # 1 tiny BTC long + SL + TP, then the program ENDS
-    EXECUTION_MODE=demo python scripts/restart_drill.py recover                          # new process = restart; recovery runs twice, ALL WRITES BLOCKED
-    EXECUTION_MODE=demo python scripts/restart_drill.py close --yes-place-demo-order    # cancel SL/TP, close, verify flat
+    V2_EXECUTION_MODE=demo python scripts/restart_drill.py open --yes-place-demo-order     # 1 tiny BTC long + stop-loss, then the program ENDS
+    V2_EXECUTION_MODE=demo python scripts/restart_drill.py recover                          # new process = restart; recovery runs twice, ALL WRITES BLOCKED
+    V2_EXECUTION_MODE=demo python scripts/restart_drill.py close --yes-place-demo-order    # cancel the stop, close, verify flat
 
-Needs: BINANCE_TRADING_MODE=demo, armed for BTCUSDT, dashboard STOPPED. Execution stays off unless a command is prefixed as above.
+Needs: V2_BINANCE_TRADING_MODE=demo, armed for BTCUSDT, dashboard STOPPED. Execution stays off unless a command is prefixed as above.
 """
 import socket
 import sys
@@ -20,6 +20,7 @@ from src.live import first_trade, restart_drill as rd  # noqa: E402
 from src.live.demo import DemoClient  # noqa: E402
 from src.live.execution import SymbolRules  # noqa: E402
 from src.live.safety import SafetyGuard  # noqa: E402
+from src.live.instance import initialized  # noqa: E402
 from src.live.settings import LiveSettings  # noqa: E402
 
 
@@ -33,6 +34,9 @@ def main(argv) -> int:
     cmd = argv[0] if argv else "plan"
     yes = "--yes-place-demo-order" in argv
     s = LiveSettings.from_env()
+    if not initialized(s.state_dir):
+        print("Version 2's first-start account check has not passed yet. Start it once with its demo keys: python scripts/run_live.py")
+        return 1
     if cmd not in ("plan", "status", "open", "recover", "close"):
         print(__doc__)
         return 2
@@ -41,7 +45,7 @@ def main(argv) -> int:
     guard = SafetyGuard(s.state_dir, loss_limit=s.loss_limit)
     read_only = cmd in ("plan", "status")
     if s.execution_mode != "demo" and not read_only:
-        print("EXECUTION_MODE is not 'demo' for this command. Prefix it: EXECUTION_MODE=demo python scripts/restart_drill.py", cmd)
+        print("V2_EXECUTION_MODE is not 'demo' for this command. Prefix it: V2_EXECUTION_MODE=demo python scripts/restart_drill.py", cmd)
         return 1
     if read_only and s.execution_mode != "demo":
         # plan/status only read. The executor object needs the mode to be built, but its client has EVERY write blocked, so execution stays off.
@@ -63,7 +67,7 @@ def main(argv) -> int:
         return 0 if not problems else 1
     if cmd == "status":
         v = rd.exchange_view(ex)
-        print("DRILL LEG:", {k: ex.legs[rd.DRILL_KEY].get(k) for k in ("state", "qty", "entry_price", "sl_price", "tp_price", "protect")} if rd.DRILL_KEY in ex.legs else None)
+        print("DRILL LEG:", {k: ex.legs[rd.DRILL_KEY].get(k) for k in ("state", "qty", "entry_price", "sl_price", "protect")} if rd.DRILL_KEY in ex.legs else None)
         print("EXCHANGE: positions", v["positions"], "| conditional orders", [(a.get("clientAlgoId"), a.get("algoId"), a.get("triggerPrice")) for a in v["algo"]],
               "| open orders", len(v["open_orders"]))
         print("HALT:", guard.halted() or "not halted")
@@ -86,7 +90,7 @@ def main(argv) -> int:
         print("RESULT:", {k: v for k, v in out.items() if k not in ("verify",)})
         if out.get("opened") and not out.get("aborted"):
             print("The position is OPEN and protected on Binance. This program now ENDS without closing it (that is the drill).")
-            print("Next: EXECUTION_MODE=demo python scripts/restart_drill.py recover      then      ... close --yes-place-demo-order")
+            print("Next: V2_EXECUTION_MODE=demo python scripts/restart_drill.py recover      then      ... close --yes-place-demo-order")
             return 0
         print("HALTED:", guard.halted() or "not halted")
         return 1

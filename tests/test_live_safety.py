@@ -126,7 +126,7 @@ def test_other_automatic_halts(tmp_path):
 
 # ------------------------------------------------------------------ reconciliation (restart recovery)
 def leg(sym="BTCUSDT", side="LONG", qty="0.0123", k=1):
-    ids = {t: f"{t}-{k}-BTC-L-26122208" for t in "ESTX"}
+    ids = {t: f"{t}-{k}-BTC-L-26122208-V2" for t in "ESX"}
     return dict(symbol=sym, pside=side, qty=qty, ids=ids)
 
 
@@ -141,13 +141,13 @@ def kinds(r):
 
 def test_live_comparison_matching_state_is_clean():
     lg = {"1:BTC": leg()}
-    r = sf.reconcile(lg, exchange({("BTCUSDT", "LONG"): 0.0123}, algo=[lg["1:BTC"]["ids"]["S"], lg["1:BTC"]["ids"]["T"]]), True)
+    r = sf.reconcile(lg, exchange({("BTCUSDT", "LONG"): 0.0123}, algo=[lg["1:BTC"]["ids"]["S"]]), True)
     assert r.ok and not r.halt and r.findings == []
 
 
 def test_hedge_legs_of_several_strategies_are_summed_per_symbol_and_side():
     lg = {"2:BTC": leg(k=2), "3:BTC": leg(qty="0.0050", k=3), "9:BTC": leg(side="SHORT", qty="0.002", k=9)}
-    algo = [i for g in lg.values() for i in (g["ids"]["S"], g["ids"]["T"])]
+    algo = [g["ids"]["S"] for g in lg.values()]
     r = sf.reconcile(lg, exchange({("BTCUSDT", "LONG"): 0.0173, ("BTCUSDT", "SHORT"): 0.002}, algo=algo), True)
     assert r.ok
 
@@ -168,35 +168,37 @@ def test_position_gone_from_exchange_is_a_warning_with_a_plan_to_record_the_exit
     assert kinds(r) == ["missing_position"] and not r.halt and not r.ok and "record the exit" in r.findings[0].action
 
 
-def test_missing_stop_or_take_profit_is_found_and_a_recreate_is_planned():
+def test_a_missing_stop_is_found_and_a_replacement_is_planned():
     lg = {"1:BTC": leg()}
-    r = sf.reconcile(lg, exchange({("BTCUSDT", "LONG"): 0.0123}, algo=[lg["1:BTC"]["ids"]["T"]]), True)
-    assert kinds(r) == ["missing_protection"] and "stop-loss" in r.findings[0].text and "re-create" in r.findings[0].action
     r = sf.reconcile(lg, exchange({("BTCUSDT", "LONG"): 0.0123}, algo=[]), True)
-    assert kinds(r) == ["missing_protection", "missing_protection"]
+    assert kinds(r) == ["missing_protection"] and "stop-loss" in r.findings[0].text and r.findings[0].data == {"leg": "1:BTC"}
+    r = sf.reconcile(lg, exchange({("BTCUSDT", "LONG"): 0.0123}, algo=["T-1-BTC-L-26122208-V2", lg["1:BTC"]["ids"]["S"]]), True)
+    assert kinds(r) == ["foreign_orders"] and r.halt                    # Version 2 never makes a take-profit: that one is not ours
 
 
-def test_stray_protective_order_of_ours_is_flagged_but_foreign_orders_are_left_alone():
-    r = sf.reconcile({}, exchange({}, algo=["S-9-ADA-L-26122201", "my-own-stop"], orders=[]), True)
-    assert kinds(r) == ["foreign_orders", "orphan_protection"] and not r.halt
-    assert next(f for f in r.findings if f.kind == "foreign_orders").severity == "info"
+def test_stray_protective_order_of_ours_is_flagged_and_a_foreign_order_halts_but_is_never_touched():
+    r = sf.reconcile({}, exchange({}, algo=["S-9-ADA-L-26122201-V2", "my-own-stop"], orders=[]), True)
+    assert kinds(r) == ["foreign_orders", "orphan_protection"] and r.halt
+    f = next(f for f in r.findings if f.kind == "foreign_orders")
+    assert f.severity == "halt" and "my-own-stop" in f.text and "never cancelled" in f.action
+    assert not sf.reconcile({}, exchange({}, algo=["S-9-ADA-L-26122201-V2"]), True).halt                    # our own leftover: a warning, as before
 
 
 def test_dry_run_expects_nothing_on_the_exchange_and_does_not_compare_hypothetical_legs():
     lg = {"1:BTC": leg()}                                              # hypothetical, never sent
     assert sf.reconcile(lg, exchange({}), False).findings == [] and sf.reconcile(lg, exchange({}), False).ok
-    r = sf.reconcile(lg, exchange({("SOLUSDT", "LONG"): 3.0}, algo=["S-1-BTC-L-26122208"]), False)
+    r = sf.reconcile(lg, exchange({("SOLUSDT", "LONG"): 3.0}, algo=["S-1-BTC-L-26122208-V2"]), False)
     assert kinds(r) == ["unexpected_order", "unexpected_position"] and not r.halt     # reported, but no halt in dry run
 
 
 def test_parse_exchange_state_is_tolerant_and_flatten_plan_is_plan_only_for_our_orders():
     pr = [dict(symbol="BTCUSDT", positionSide="LONG", positionAmt="0.0123"), dict(symbol="BTCUSDT", positionSide="SHORT", positionAmt="0"),
           dict(symbol="ETHUSDT", positionSide="SHORT", positionAmt="-0.5"), dict(symbol="X", positionAmt="oops")]
-    ex = sf.parse_exchange_state(pr, [dict(clientAlgoId="S-1-BTC-L-26122208", symbol="BTCUSDT"), dict(clientAlgoId="mine", symbol="BTCUSDT")],
+    ex = sf.parse_exchange_state(pr, [dict(clientAlgoId="S-1-BTC-L-26122208-V2", symbol="BTCUSDT"), dict(clientAlgoId="mine", symbol="BTCUSDT")],
                                  [dict(clientOrderId="E-1", symbol="BTCUSDT")])
     assert ex["positions"] == {("BTCUSDT", "LONG"): 0.0123, ("ETHUSDT", "SHORT"): 0.5}
     plan = sf.flatten_plan(ex)
-    assert plan == [dict(action="cancel_conditional", symbol="BTCUSDT", clientAlgoId="S-1-BTC-L-26122208"),
+    assert plan == [dict(action="cancel_conditional", symbol="BTCUSDT", clientAlgoId="S-1-BTC-L-26122208-V2"),
                     dict(action="close_position_market", symbol="BTCUSDT", side="SELL", positionSide="LONG", quantity=0.0123),
                     dict(action="close_position_market", symbol="ETHUSDT", side="BUY", positionSide="SHORT", quantity=0.5)]
 
@@ -295,7 +297,7 @@ def test_halted_means_no_new_entries_but_open_positions_keep_their_exits(tmp_pat
     d.step(T0, [s], {"BTC": 45000.0}, {}, prices_ok=True)                           # open position, journaled
     halted = [dataclasses.replace(s, fresh=False)]                                  # what the monitor passes while halted
     d.step(T0 + pd.Timedelta(minutes=5), halted, {"BTC": 43000.0}, {}, prices_ok=True)    # stop-loss still works
-    assert not d.book.positions and any(r["kind"] == "cancel_sibling" for r in d.journal.records)
+    assert not d.book.positions and d.book.closed[-1]["reason"] == "sl"
     n = len(d.journal.records)
     d.step(T0 + pd.Timedelta(hours=2), halted, {"BTC": 45000.0}, {}, prices_ok=True)      # new hour: still no entry while halted
     assert len(d.journal.records) == n and not d.book.positions
@@ -311,7 +313,7 @@ def test_snapshot_without_safety_is_unchanged():
 # ------------------------------------------------------------------ the command-line emergency stop
 def cli(tmp_path, *args):
     import os
-    env = dict(os.environ, STRAT_STATE_DIR=str(tmp_path), BINANCE_TRADING_MODE="demo")
+    env = dict(os.environ, V2_STATE_DIR=str(tmp_path), V2_BINANCE_TRADING_MODE="demo")
     return subprocess.run([sys.executable, str(ROOT / "scripts" / "emergency_stop.py"), *args], capture_output=True, text=True, env=env,
                           timeout=60, cwd=str(ROOT))
 

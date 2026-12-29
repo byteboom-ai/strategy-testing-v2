@@ -1,7 +1,7 @@
 """Emergency stop, loss protection and restart recovery checks for demo execution.
 
-No orders are sent from here. A HALT only stops NEW entries (exits, SL/TP and the 4-24h rules keep working). The halt lives in
-one file (state/HALT.json) that is re-read every cycle, so:  the command-line tool works even if the dashboard hangs, a halt
+No orders are sent from here. A HALT only stops NEW entries (exits, stop-losses and the 4-24h rules keep working). The halt lives in
+one file (state_v2/HALT.json) that is re-read every cycle, so:  the command-line tool works even if the dashboard hangs, a halt
 survives restarts, and only a deliberate `resume` command clears it. Two exceptions clear themselves once the problem is gone:
 a reconciliation halt (after several clean comparisons in a row) and a connection halt (after the account has been reachable
 again for a while). Loss-limit, margin, order-error, unknown-order, exit-failed, system and manual halts always need a person.
@@ -26,9 +26,9 @@ log = logging.getLogger("live.safety")
 HALT_FILE = "HALT.json"
 STATE_FILE = "safety_state.json"
 EVENT_FILE = "safety_events.json"
-OUR_PREFIXES = ("S-", "T-", "E-", "X-")        # the first client ids of orders this program creates (see execution.client_ids)
-OUR_ID = re.compile(r"^[ESTX]\d{0,3}-")          # ... and the later ones (exit retries X2-, restored protection S2-, ...)
-PROTECTIVE_ID = re.compile(r"^[ST]\d{0,3}-")
+_ID_TAIL = r"\d{0,3}-\d{1,2}-[A-Z0-9]{2,10}-[LS]-\d{8}-V2$"   # Version 2's marker at the end: Version 1's ids do not match
+OUR_ID = re.compile("^[ESX]" + _ID_TAIL)         # E entry, S stop-loss, X exit; later ones carry a counter (exit retry X2-, restored stop S2-)
+PROTECTIVE_ID = re.compile("^S" + _ID_TAIL)
 ALERT_FILE = "safety_alerts.json"
 CLEAN_CHECKS_TO_RESUME = 3      # reconciliation halt: this many clean comparisons in a row (each a separate exchange reading)
 AUTO_RESUME_AFTER_S = 120.0     # ... and at least this long after the halt; a connection halt: reachable again for this long
@@ -198,6 +198,9 @@ class SafetyGuard:
             self._clean = 0
             self.halt("reconciliation: " + "; ".join(f.text for f in rec.findings if f.severity == "halt")[:300], "reconcile")
             return
+        if any(f.kind == "stop_settling" for f in rec.findings):             # part of the comparison was skipped: it proves nothing
+            self._clean = 0
+            return
         h = self.halted()
         if not h or h.get("source") != "reconcile":
             self._clean = 0
@@ -246,12 +249,15 @@ class Reconciliation:
                     findings=[dict(kind=f.kind, severity=f.severity, text=f.text, action=f.action) for f in self.findings])
 
 
-def reconcile(legs: dict, ex: dict, expect_on_exchange: bool, tolerance_steps: dict | None = None, now=None) -> Reconciliation:
+def reconcile(legs: dict, ex: dict, expect_on_exchange: bool, tolerance_steps: dict | None = None, now=None,
+              known_ids: set | None = None, unsettled: set | None = None) -> Reconciliation:
     """Compare the program's own legs with the exchange.
 
-    legs: position key -> dict(symbol, pside, qty (str/float), ids{S,T,E,X}); ex: dict(positions {(symbol, pside): qty},
-    algo [dict(clientAlgoId, symbol, positionSide)], open_orders [..]).
+    legs: position key -> dict(symbol, pside, qty still open (str/float), ids{E,S,X}, also = further stop ids it owns);
+    ex: dict(positions {(symbol, pside): qty}, algo [dict(clientAlgoId, symbol, positionSide)], open_orders [..]).
+    unsettled: (symbol, pside) sides where one of our stops has just fired, so this reading and our records are from different moments.
     expect_on_exchange=False (dry run): the legs are hypothetical, so they are NOT compared; only unexpected exchange state is reported.
+    known_ids: every client id in our own records. An order that is not V2's, or that looks like V2's but was never recorded, halts trading.
     """
     r = Reconciliation(mode="live comparison" if expect_on_exchange else "dry run: nothing is expected on the exchange",
                        checked_at=(now or _now()).isoformat())
@@ -259,18 +265,22 @@ def reconcile(legs: dict, ex: dict, expect_on_exchange: bool, tolerance_steps: d
     algo = {a.get("clientAlgoId"): a for a in ex.get("algo", []) if a.get("clientAlgoId")}
     algo_other = [a for a in ex.get("algo", []) if not a.get("clientAlgoId")]
     sev_pos = "halt" if expect_on_exchange else "warn"
+    unsettled = unsettled or set()
     if expect_on_exchange:
         want: dict[tuple, float] = {}
         for key, lg in legs.items():
             k = (lg["symbol"], lg["pside"])
             want[k] = want.get(k, 0.0) + float(lg["qty"])
         tol = tolerance_steps or {}
-        for k in sorted(set(want) | set(pos)):
+        for k in sorted(unsettled):
+            r.findings.append(Finding("stop_settling", "warn", f"{k[0]} {k[1]}: a stop-loss has just fired; compared again at the next reading",
+                                      "none: wait for the next reading"))
+        for k in sorted((set(want) | set(pos)) - unsettled):
             w, h = want.get(k, 0.0), pos.get(k, 0.0)
             k_ = k
             if w and not h:
                 r.findings.append(Finding("missing_position", "warn", f"{k[0]} {k[1]}: expected {w:g} but the exchange has none "
-                                          "(closed by its stop/take-profit while we were away?)", "look up the fills and record the exit",
+                                          "(closed on the exchange while we were away?)", "look up the fills and record the exit",
                                           {"symbol": k_[0], "pside": k_[1]}))
             elif h and not w:
                 r.findings.append(Finding("orphan_position", "halt", f"{k[0]} {k[1]}: exchange holds {h:g} that this program did not open",
@@ -279,30 +289,34 @@ def reconcile(legs: dict, ex: dict, expect_on_exchange: bool, tolerance_steps: d
                 r.findings.append(Finding("quantity_mismatch", "halt", f"{k[0]} {k[1]}: expected {w:g}, exchange has {h:g}",
                                           "none: a human decides"))
         for key, lg in legs.items():
-            ids = lg["ids"]
-            if (lg["symbol"], lg["pside"]) not in pos:
+            side, sid = (lg["symbol"], lg["pside"]), lg["ids"]["S"]
+            if side not in pos or side in unsettled or float(lg["qty"]) <= 0 or sid in algo:
                 continue
-            for tag, name in (("S", "stop-loss"), ("T", "take-profit")):
-                if ids[tag] not in algo:
-                    r.findings.append(Finding("missing_protection", "warn", f"{key} {lg['symbol']}: {name} order {ids[tag]} is not open",
-                                              f"re-create the {name} for {lg['qty']}", {"leg": key, "which": tag}))
-        mine = {i for lg in legs.values() for i in (lg["ids"]["S"], lg["ids"]["T"])}
-        for cid in algo:
-            if PROTECTIVE_ID.match(cid) and cid not in mine:
-                r.findings.append(Finding("orphan_protection", "warn", f"conditional order {cid} belongs to no open leg",
-                                          "cancel it (own prefix only)"))
+            r.findings.append(Finding("missing_protection", "warn", f"{key} {lg['symbol']}: stop-loss order {sid} is not open",
+                                      "find out what it did; replace it only if it never fired", {"leg": key}))
+        mine = {i for lg in legs.values() for i in (lg["ids"]["S"], *(lg.get("also") or ()))}
+        for cid, a in algo.items():
+            if PROTECTIVE_ID.match(cid) and cid not in mine and (known_ids is None or cid in known_ids):
+                r.findings.append(Finding("orphan_protection", "warn", f"stop-loss order {cid} belongs to no open trade",
+                                          "cancel it (own orders only)", {"cid": cid, "symbol": a.get("symbol"), "pside": a.get("positionSide")}))
     else:
         for (sym, side), q in sorted(pos.items()):
             r.findings.append(Finding("unexpected_position", sev_pos, f"{sym} {side}: exchange holds {q:g} (dry run places no orders)"))
         for cid in algo:
             if OUR_ID.match(cid):
                 r.findings.append(Finding("unexpected_order", "warn", f"conditional order {cid} is open (dry run places no orders)"))
-    others = len(algo_other) + sum(1 for c in algo if not OUR_ID.match(c))
-    if others:
-        r.findings.append(Finding("foreign_orders", "info", f"{others} conditional order(s) not created by this program (ignored)"))
+    def foreign(cid):
+        return not OUR_ID.match(cid or "") or (known_ids is not None and cid not in known_ids)
+
+    others = [c for c in algo if foreign(c)]
+    if others or algo_other:
+        r.findings.append(Finding("foreign_orders", "halt" if expect_on_exchange else "info",
+                                  f"{len(others) + len(algo_other)} conditional order(s) not created by this program: {', '.join(others[:5]) or 'no id'}",
+                                  "none: a human decides (never cancelled)"))
     for o in ex.get("open_orders", []):
-        r.findings.append(Finding("open_order", "info" if not expect_on_exchange else "warn",
-                                  f"open order {o.get('clientOrderId', '?')} on {o.get('symbol', '?')}"))
+        bad = expect_on_exchange and foreign(o.get("clientOrderId"))
+        r.findings.append(Finding("foreign_orders" if bad else "open_order", "halt" if bad else "warn" if expect_on_exchange else "info",
+                                  f"open order {o.get('clientOrderId', '?')} on {o.get('symbol', '?')}" + (" was not created by this program" if bad else "")))
     return r
 
 

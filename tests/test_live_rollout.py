@@ -4,15 +4,16 @@ import pandas as pd
 import pytest
 
 from src.live import first_trade, results as res
-from src.live.book import Signal
+from tests.helpers import proven
 from tests.test_live_orders import ALGO, ORDER, T0, rig  # noqa: F401
 
 PRICES = {"BTC": 45000.0, "ETH": 3000.0}
 NAMES = {1: "Trend following", 2: "Mean reversion", 3: "Volatility targeting", 6: "Dual momentum", 9: "Top-3 coins", 10: "Pairs trading"}
 
 
-def S(sid, weights, atr, tf="1d"):
-    return Signal(sid, NAMES[sid], tf, T0, weights, atr, fresh=True)
+def S(sid, weights, atr, tf="1d", was=None):
+    """was: what the strategy said at the candle that opened the trade (only given when it says something else now)."""
+    return proven(sid, NAMES[sid], tf, weights, atr, T0, was or weights)
 
 
 def test_test_plan_quantity_is_exactly_what_the_executor_will_send_at_many_prices(tmp_path):
@@ -21,7 +22,7 @@ def test_test_plan_quantity_is_exactly_what_the_executor_will_send_at_many_price
     for i in range(400):
         price = 38000 + i * 41.3711 + (i % 7) * 0.0137
         pl = first_trade.plan(ex, price)
-        p = dict(key="0:BTC", sid=0, name="t", coin="BTC", dir=1, entry_price=price, notional=pl["notional"], sl=price * 0.985, tp=price * 1.03, carry=False)
+        p = dict(key="0:BTC", sid=0, name="t", coin="BTC", dir=1, entry_price=price, notional=pl["notional"], sl=price * 0.985, carry=False)
         got = ex._plan(p, "BTCUSDT")
         if got["qty"] != pl["qty"] or got["blocked"]:
             mism.append((price, pl["qty"], got["qty"], got["blocked"]))
@@ -49,14 +50,13 @@ def test_several_strategies_on_the_same_coin_share_the_exchange_position_but_kee
     assert fx.positions[("BTCUSDT", "SHORT")] == pytest.approx(float(ex.legs["10:BTC"]["qty"]))   # ... the pairs short is its own side
     assert fx.positions[("ETHUSDT", "LONG")] == pytest.approx(long_eth)
     ids = [c for c in fx.algos]
-    assert len(ids) == 12 and len(set(ids)) == 12                                        # every leg has its OWN stop and target
+    assert len(ids) == 6 and len(set(ids)) == 6                                          # every leg has its OWN stop
     assert all(a["algoStatus"] == "NEW" for a in fx.algos.values())
-    assert all(leg["protect"] == dict(S="NEW", T="NEW") for leg in ex.legs.values())
+    assert all(leg["protect"] == dict(S="NEW") for leg in ex.legs.values())
     rec = ex.reconcile_and_repair(fx.state(), T0 + pd.Timedelta(minutes=1))
     assert rec.ok and not rec.findings and g.halted() is None
-    for leg in ex.legs.values():                                                         # each stop/target is sized to ITS leg only
-        for w in "ST":
-            assert float(fx.algos[leg["ids"][w]]["quantity"]) == pytest.approx(float(leg["qty"]))
+    for leg in ex.legs.values():                                                         # each stop is sized to ITS leg only
+        assert float(fx.algos[leg["ids"]["S"]]["quantity"]) == pytest.approx(float(leg["qty"]))
 
 
 def test_a_partial_fill_in_the_middle_of_a_group_is_protected_tracked_and_closed_exactly(tmp_path):
@@ -69,7 +69,7 @@ def test_a_partial_fill_in_the_middle_of_a_group_is_protected_tracked_and_closed
     fx.omit_price, fx.fill_ratio, fx.fill_final = False, None, "full"
     ex.step(T0, [S(2, {"BTC": 1.0}, {"BTC": 500.0}), S(3, {"BTC": 0.4}, {"BTC": 500.0})], PRICES, {}, prices_ok=True)
     assert fx.positions[("BTCUSDT", "LONG")] == pytest.approx(float(leg2["qty"]) + float(ex.legs["3:BTC"]["qty"]))
-    assert all(float(fx.algos[c]["quantity"]) == pytest.approx(float(leg2["qty"])) for c in (leg2["ids"]["S"], leg2["ids"]["T"]))
+    assert float(fx.algos[leg2["ids"]["S"]]["quantity"]) == pytest.approx(float(leg2["qty"]))
     q2 = float(leg2["qty"])
     ex.step(T0 + pd.Timedelta(hours=24), [S(2, {"BTC": 1.0}, {"BTC": 500.0}), S(3, {"BTC": 0.4}, {"BTC": 500.0})], dict(PRICES, BTC=45500.0), {}, prices_ok=True)
     assert not fx.positions and not [a for a in fx.algos.values() if a["algoStatus"] == "NEW"]
@@ -82,11 +82,11 @@ def test_closing_one_strategy_leaves_the_other_strategies_on_the_same_coin_open_
     both = [S(2, {"BTC": 1.0}, {"BTC": 500.0}), S(3, {"BTC": 0.4}, {"BTC": 500.0})]
     ex.step(T0, both, PRICES, {}, prices_ok=True)
     q3 = float(ex.legs["3:BTC"]["qty"])
-    ex.step(T0 + pd.Timedelta(hours=5), [S(2, {"BTC": 0.0}, {"BTC": 500.0}), both[1]], PRICES, {}, prices_ok=True)   # S2 signal gone after 4h
+    ex.step(T0 + pd.Timedelta(hours=5), [S(2, {"BTC": 0.0}, {"BTC": 500.0}, was={"BTC": 1.0}), both[1]], PRICES, {}, prices_ok=True)   # S2 signal gone after 4h
     assert "2:BTC" not in ex.legs and "3:BTC" in ex.legs
     assert fx.positions[("BTCUSDT", "LONG")] == pytest.approx(q3)
     live = [c for c, a in fx.algos.items() if a["algoStatus"] == "NEW"]
-    assert sorted(live) == sorted([ex.legs["3:BTC"]["ids"]["S"], ex.legs["3:BTC"]["ids"]["T"]])
+    assert live == [ex.legs["3:BTC"]["ids"]["S"]]
     assert ex.reconcile_and_repair(fx.state(), T0 + pd.Timedelta(hours=5, minutes=1)).ok and g.halted() is None
 
 
@@ -127,7 +127,7 @@ def test_position_still_open_after_the_24h_deadline_is_force_closed_on_the_first
     assert not fx.positions and "1:BTC" not in ex2.legs
     t = ex2.trades[-1]
     assert t["reason"] == "time" and t["hold_hours"] == pytest.approx(30.0, abs=0.1) and t["pnl_source"] == "fills"
-    assert all(a["algoStatus"] == "CANCELED" for a in fx.algos.values())              # stop and target are removed with the exit
+    assert all(a["algoStatus"] == "CANCELED" for a in fx.algos.values())              # the stop is removed with the exit
     assert g2.halted() is None
 
 
@@ -158,7 +158,7 @@ def test_a_refused_overdue_exit_keeps_the_position_protected_halted_and_retried_
         step(ex, late + pd.Timedelta(minutes=i), sig())
     leg = ex.legs["1:BTC"]
     assert fx.positions and g.halted() and leg["state"] == "CLOSING" and leg["exit_attempts"] >= 5
-    assert {c for c, a in fx.algos.items() if a["algoStatus"] == "NEW"} == {leg["ids"]["S"], leg["ids"]["T"]}    # protected throughout
+    assert {c for c, a in fx.algos.items() if a["algoStatus"] == "NEW"} == {leg["ids"]["S"]}    # protected throughout
     fx.reject_exit = False
     step(ex, late + pd.Timedelta(minutes=20), sig())
     assert not fx.positions and "1:BTC" not in ex.legs and ex.trades[-1]["reason"] == "time"

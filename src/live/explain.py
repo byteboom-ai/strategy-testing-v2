@@ -57,7 +57,7 @@ def docs(st) -> dict:
                     f"Price below the lower band and RSI under {g('rsi_max'):g}.", f"Price climbs back above the {g('bb_n')}-day average."),
         3: lambda: ("It always wants to own BTC, but holds less when the market is wild. It does not predict direction.",
                     f"Every day it measures {g('window')}-day volatility and sizes the trade as {g('target_vol'):.0%} / volatility.",
-                    "No entry condition: it is always long. Only the size changes.", "No signal exit. Trades end by stop-loss, take-profit or the 24h limit."),
+                    "No entry condition: it is always long. Only the size changes.", "No signal exit. Trades end by stop-loss or the 24h limit."),
         4: lambda: ("Collect the funding paid by leveraged buyers while being hedged on price.",
                     f"Every day it averages the funding rate over {g('avg_days')} days.",
                     f"Average daily funding above {g('enter'):.2%}.", f"Average daily funding below {g('leave'):.2%}."),
@@ -199,9 +199,10 @@ def grade(strength, bt: dict | None) -> dict:
 
 def exit_text(reason: str, hold: float | None, closed_by: str = "", max_hold: float | None = 24.0) -> str:
     offline = "recovery" in (closed_by or "")
-    t = {"sl": "Price reached the stop-loss.", "tp": "Price reached the take-profit.",
+    t = {"sl": "Price reached the stop-loss.",
          "signal": "The strategy's signal switched off, so it closed.",
-         "protection_failed": "The stop-loss or take-profit could not be placed, so the bot closed at once instead of holding an unprotected trade.",
+         "protection_failed": "The stop-loss could not be placed, so the bot closed at once instead of holding an unprotected trade.",
+         "unexplained": "It was gone from Binance and none of our orders explains (all of) it, so only the proven part is counted.",
          "time": f"The {max_hold:g}-hour holding limit closed it." if max_hold else "The holding limit closed it."}.get(reason, f"Closed: {reason or 'reason not recorded'}.")
     if offline:
         t += " Binance filled this while the bot was not watching. The close time and holding time are when the bot found it, so the real exit was earlier."

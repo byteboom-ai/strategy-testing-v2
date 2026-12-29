@@ -192,10 +192,10 @@ def test_strategy_table_shows_lock_time_for_a_pending_exit(patched):
 
 
 def test_dashboard_server_serves_page_and_state_and_is_read_only(patched, monkeypatch):
-    for n, v in (("BINANCE_DEMO_API_KEY", "AK_secret_value_123"), ("BINANCE_DEMO_API_SECRET", "SK_secret_value_456")):
+    for n, v in (("V2_BINANCE_DEMO_API_KEY", "AK_secret_value_123"), ("V2_BINANCE_DEMO_API_SECRET", "SK_secret_value_456")):
         monkeypatch.setenv(n, v)
     monkeypatch.setattr(st, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("STRAT_STATE_DIR", str(patched))      # never touch the real state/ folder
+    monkeypatch.setenv("V2_STATE_DIR", str(patched))      # never touch the real state/ folder
     s = st.LiveSettings.from_env()
     m = Monitor(s, feed=LiveFeed(ex=FakeEx()))
     m.cycle()

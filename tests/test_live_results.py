@@ -41,13 +41,14 @@ def test_paper_book_records_work_too_and_unknown_figures_stay_unknown_not_zero()
 
 # ---------------------------------------------------------------- the numbers
 def test_per_strategy_statistics_are_exact():
-    trades = [tr(1, 2.0, reason="tp", hold=10), tr(1, -1.0, reason="sl", hold=6), tr(1, 0.5, reason="time", hold=24), tr(2, -4.0, reason="sl")]
+    trades = [tr(1, 2.0, reason="signal", hold=10, funding=-0.02), tr(1, -1.0, reason="sl", hold=6), tr(1, 0.5, reason="time", hold=24), tr(2, -4.0, reason="sl")]
     rows = {r["sid"]: r for r in rs.strategy_results(trades, [], NAMES)}
     a = rows[1]
     assert (a["trades"], a["wins"], a["losses"]) == (3, 2, 1) and a["win_rate"] == pytest.approx(66.7, abs=0.05)
     assert a["net"] == 1.5 and a["gross"] == pytest.approx(1.65) and a["fees"] == pytest.approx(0.15) and a["avg_net"] == 0.5
+    assert a["funding"] == pytest.approx(-0.02)
     assert a["best"] == 2.0 and a["worst"] == -1.0 and a["avg_hold"] == pytest.approx(13.3, abs=0.05)
-    assert a["exits"] == dict(sl=1, tp=1, signal=0, time=1, other=0) and a["return_pct"] == pytest.approx(100 * 1.5 / 300, abs=1e-3)
+    assert a["exits"] == dict(sl=1, signal=1, time=1, other=0) and a["return_pct"] == pytest.approx(100 * 1.5 / 300, abs=1e-3)
     assert rows[2]["net"] == -4.0 and rows[2]["wins"] == 0
     b = rows[3]
     assert b["trades"] == 0 and b["net"] == 0 and b["win_rate"] is None and b["avg_net"] is None and b["verdict_kind"] == "none"
@@ -109,10 +110,11 @@ def test_missing_backtest_folder_does_not_break_anything(tmp_path):
 
 # ---------------------------------------------------------------- export
 def test_csv_export_has_one_row_per_strategy_with_live_and_backtest_columns():
-    rows = rs.strategy_results([tr(1, 2.0, reason="tp"), tr(1, -1.0)], [], NAMES, rs.load_backtest())
+    rows = rs.strategy_results([tr(1, 2.0, reason="signal", funding=0.03), tr(1, -1.0)], [], NAMES, rs.load_backtest())
     data = list(csv.DictReader(io.StringIO(rs.to_csv(rows))))
     assert [d["strategy_id"] for d in data] == ["1", "2", "3"] and list(data[0]) == rs.CSV_COLUMNS
-    assert data[0]["closed_trades"] == "2" and data[0]["net_pnl_usd"] == "1.0" and data[0]["exits_take_profit"] == "1"
+    assert data[0]["closed_trades"] == "2" and data[0]["net_pnl_usd"] == "1.0" and data[0]["exits_signal"] == "1" and data[0]["funding_usd"] == "0.03"
+    assert not [c for c in data[0] if "take_profit" in c]
     assert data[0]["backtest_trades"] == "84" and data[1]["closed_trades"] == "0"
 
 
@@ -126,7 +128,7 @@ def test_text_report_is_readable_and_states_its_caveats():
 # ---------------------------------------------------------------- monitor + server
 def _monitor(patched, monkeypatch, executor=None):
     monkeypatch.setattr(st, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("STRAT_STATE_DIR", str(patched))
+    monkeypatch.setenv("V2_STATE_DIR", str(patched))
     s = st.LiveSettings.from_env()
     m = Monitor(s, feed=LiveFeed(ex=FakeEx()), executor=executor)
     m.cycle()
@@ -136,7 +138,7 @@ def _monitor(patched, monkeypatch, executor=None):
 def test_snapshot_contains_results_for_every_strategy_from_the_paper_book(patched, monkeypatch):
     m = _monitor(patched, monkeypatch)
     m.book.closed.append(dict(sid=1, name="Trend following", coin="BTC", side="long", notional=100.0, net_pnl=1.5, gross_pnl=1.6,
-                              reason="tp", hold_hours=5.0, entry_price=100.0, exit_price=101.5, exit_time="2026-12-22T10:00:00+00:00"))
+                              reason="signal", hold_hours=5.0, entry_price=100.0, exit_price=101.5, exit_time="2026-12-22T10:00:00+00:00"))
     snap = m.build_snapshot()
     r = snap["results"]
     assert "Paper" in r["source"] and len(r["rows"]) == len(m.strategies) and r["min_trades"] == rs.MIN_TRADES
@@ -157,7 +159,7 @@ def test_demo_results_use_the_corrected_exchange_trades_and_ignore_the_test_trad
 
 
 def test_export_endpoints_are_read_only_downloads_and_leak_no_secrets(patched, monkeypatch):
-    for n, v in (("BINANCE_DEMO_API_KEY", "AK_secret_value_123"), ("BINANCE_DEMO_API_SECRET", "SK_secret_value_456")):
+    for n, v in (("V2_BINANCE_DEMO_API_KEY", "AK_secret_value_123"), ("V2_BINANCE_DEMO_API_SECRET", "SK_secret_value_456")):
         monkeypatch.setenv(n, v)
     m = _monitor(patched, monkeypatch)
     c = TestClient(create_app(m, run_loop=False))

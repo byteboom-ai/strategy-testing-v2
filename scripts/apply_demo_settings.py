@@ -1,6 +1,6 @@
 """Apply the approved one-time DEMO account settings: hedge position mode + 1x leverage on the ten coins. Verifies each.
 
-Changes nothing else. Needs BINANCE_TRADING_MODE=demo. Refuses to run if any futures position or order is open.
+Changes nothing else. Needs V2_BINANCE_TRADING_MODE=demo. Refuses to run if any futures position or order is open.
 Run:  python scripts/apply_demo_settings.py --yes
 """
 import sys

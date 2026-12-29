@@ -43,15 +43,15 @@ def failed(out):
     return [c["name"] for r in out["rounds"] for c in r["checks"] if not c["ok"]]
 
 
-def test_open_phase_places_one_small_position_with_both_protective_orders_and_leaves_it_open(tmp_path):
+def test_open_phase_places_one_small_position_with_its_stop_and_leaves_it_open(tmp_path):
     fx, s, guard, tr, ex, out = opened(tmp_path)
     assert out["opened"] and out["verify"]["ok"] and not out.get("aborted")
     assert fx.positions == {("BTCUSDT", "LONG"): 0.0014}
-    assert sorted(a["type"] for a in fx.algos.values()) == ["STOP_MARKET", "TAKE_PROFIT_MARKET"]
+    assert [a["type"] for a in fx.algos.values()] == ["STOP_MARKET"]
     assert all(a["algoStatus"] == "NEW" for a in fx.algos.values())
     assert rd.DRILL_KEY in ex.legs and ex.legs[rd.DRILL_KEY]["state"] == "OPEN"        # nothing closes it: the program just ends
     assert ex.legs[rd.DRILL_KEY]["manual"] is True and ex.book.positions == {}          # outside the strategy Book
-    assert [r[2] for r in fx.writes()] == ["BUY", "STOP_MARKET", "TAKE_PROFIT_MARKET"]
+    assert [r[2] for r in fx.writes()] == ["BUY", "STOP_MARKET"]
 
 
 def test_drill_uses_its_own_folder_and_ids_never_the_strategy_records(tmp_path):
@@ -63,7 +63,7 @@ def test_drill_uses_its_own_folder_and_ids_never_the_strategy_records(tmp_path):
     assert ex.legs[rd.DRILL_KEY]["ids"]["E"].startswith("E-99-BTC-L-")
 
 
-def test_restart_recovery_finds_position_and_both_protective_orders_twice_with_every_check_passing(tmp_path):
+def test_restart_recovery_finds_the_position_and_its_stop_twice_with_every_check_passing(tmp_path):
     fx, s, guard, tr, ex, out = opened(tmp_path)
     sent_before = list(fx.requests)
     res = recover(s, guard, tr)
@@ -73,8 +73,8 @@ def test_restart_recovery_finds_position_and_both_protective_orders_twice_with_e
     new = [r for r in fx.requests[len(sent_before):] if r[0] != "GET"]
     assert new == []                                                                    # recovery sent NOTHING
     assert fx.positions == {("BTCUSDT", "LONG"): 0.0014}                                # still one position, same size
-    assert sorted(a["type"] for a in fx.algos.values() if a["algoStatus"] == "NEW") == ["STOP_MARKET", "TAKE_PROFIT_MARKET"]
-    assert len(fx.algos) == 2                                                           # no duplicate protective orders
+    assert [a["type"] for a in fx.algos.values() if a["algoStatus"] == "NEW"] == ["STOP_MARKET"]
+    assert len(fx.algos) == 1                                                           # no duplicate protective orders
 
 
 def test_recovery_leaves_paper_state_strategy_records_and_incident_records_byte_identical(tmp_path):
@@ -95,15 +95,15 @@ def test_recovery_does_not_put_the_manual_position_into_the_strategy_book(tmp_pa
 
 
 def test_recovery_phase_cannot_send_any_order_even_if_it_wanted_to(tmp_path):
-    """A missing take-profit would normally be re-created; in the drill that write is blocked, reported, and the drill FAILS loudly."""
+    """A missing stop-loss would normally be re-created; in the drill that write is blocked, reported, and the drill FAILS loudly."""
     fx, s, guard, tr, ex, out = opened(tmp_path)
-    tp = next(c for c, a in fx.algos.items() if a["type"] == "TAKE_PROFIT_MARKET")
-    fx.algos[tp]["algoStatus"] = "CANCELED"                                             # something removed it while the program was down
+    stop = next(c for c, a in fx.algos.items() if a["type"] == "STOP_MARKET")
+    fx.algos[stop]["algoStatus"] = "CANCELED"                                             # something removed it while the program was down
     n = len(fx.writes())
     res = recover(s, guard, tr)
     assert not res["ok"]
     assert len(fx.writes()) == n                                                        # still nothing was sent
-    assert any("NO order" in x for x in failed(res)) or any("stop-loss and one take-profit" in x for x in failed(res))
+    assert any("NO order" in x for x in failed(res)) or any("stop-loss" in x for x in failed(res))
     assert res["rounds"][0]["attempts"]                                                 # the blocked attempt is on record
 
 
@@ -159,7 +159,7 @@ def test_close_phase_with_no_record_does_nothing(tmp_path):
 
 def test_unconfirmed_protection_in_the_drill_means_emergency_close_and_halt(tmp_path):
     fx = FakeExchange()
-    fx.reject_algo = {"TAKE_PROFIT_MARKET"}
+    fx.reject_algo = {"STOP_MARKET"}
     fx, s, guard, tr, ex, out = opened(tmp_path, fx)
     assert not out["opened"] or out.get("aborted")
     assert fx.positions == {} and guard.halted()

@@ -1,6 +1,6 @@
 """Emergency stop for demo execution. Works even if the dashboard is hung (it only uses files, plus read-only exchange reads).
 
-    python scripts/emergency_stop.py halt [reason...]   stop NEW entries now (exits, SL/TP and 4-24h rules keep working)
+    python scripts/emergency_stop.py halt [reason...]   stop NEW entries now (exits, stop-losses and 4-24h rules keep working)
     python scripts/emergency_stop.py status             show halt state, loss baseline, recent safety events
     python scripts/emergency_stop.py resume --yes       clear the halt (the daily-loss baseline restarts from the next reading)
     python scripts/emergency_stop.py flatten-plan       READ-ONLY: list the orders a 'close everything' would need (nothing is sent)
@@ -13,12 +13,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from src.live.instance import NotOurState, claim_state_dir  # noqa: E402
 from src.live.safety import EVENT_FILE, STATE_FILE, SafetyGuard, flatten_plan  # noqa: E402
 from src.live.settings import LiveSettings  # noqa: E402
 
 
 def main(argv: list[str]) -> int:
     s = LiveSettings.from_env()
+    try:
+        claim_state_dir(s.state_dir)
+    except NotOurState as e:
+        print("STOPPED:", e)
+        return 2
     g = SafetyGuard(s.state_dir, loss_limit=s.loss_limit)
     cmd = argv[0] if argv else "status"
     if cmd == "halt":

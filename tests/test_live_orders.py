@@ -1,7 +1,7 @@
 """Demo order execution, tested against a stateful FAKE exchange (httpx.MockTransport). Nothing here touches the network.
 
 Covers: execution disabled by default / gates, strict order validation, write-ahead journal + duplicate protection, unknown-outcome
-handling, SL/TP placement from the real fill, 4-24h exits, exchange-side SL/TP, halt behaviour, restart recovery, secrets.
+handling, stop-loss placement from the real fill, 4-24h exits, exchange-side stops, halt behaviour, restart recovery, secrets.
 """
 import json
 from decimal import Decimal
@@ -13,10 +13,12 @@ import pytest
 from src.config import ExecConfig
 from src.live import demo as dm
 from src.live import executor as exm
+from src.live import instance as inst
 from src.live import orders as od
 from src.live.book import Signal
 from src.live.execution import SymbolRules
 from src.live.safety import SafetyGuard
+from tests.helpers import proven
 from tests.test_live_demo import KEY, SECRET, settings
 
 T0 = pd.Timestamp("2026-12-22 10:20", tz="UTC")
@@ -60,8 +62,34 @@ class FakeExchange:
         self.stale_reads_after_exit = 0      # after an exit, positionRisk shows the OLD size for this many reads (the demo is slow)
         self._stale, self._stale_n = {}, 0
         self.positions_error = False         # positionRisk answers HTTP 500
+        # --- accounting: every fill and funding payment moves the wallet, like on Binance
+        self.now_ms = None                   # exchange clock; None = answers carry no time (then the bot must use its own)
+        self.wallet = 5000.0
+        self.fee = 0.0004
+        self.fee_asset = "USDT"
+        self.by_id: dict = {}                # orderId -> order (also the order behind a fired stop)
+        self.income: list = []               # funding rows
+        self.rates: list = []                # public funding rates
+        self.stop_order_working = False      # the order behind a fired stop is not final yet
+        self.order_lookup_gone = False       # orders by id are no longer kept
 
     # ---- helpers
+    def _stamp(self, key="time"):
+        return {} if self.now_ms is None else {key: self.now_ms}
+
+    def _trade(self, oid, px, qty, pnl):
+        fee = round(qty * px * self.fee, 6)
+        self.wallet += pnl - (fee if self.fee_asset == "USDT" else 0)
+        self.trades[oid] = [dict(orderId=oid, price=str(px), qty=str(qty), commission=str(fee), commissionAsset=self.fee_asset, realizedPnl=str(round(pnl, 6)), **self._stamp())]
+
+    def fund(self, sym, rate, mark, ms, netted=False):
+        """One funding settlement: longs pay (rate > 0) what shorts receive. One row per side, or one netted row (Binance does not document which)."""
+        amounts = [-rate * mark * q * (1 if ps == "LONG" else -1) for (s, ps), q in self.positions.items() if s == sym]
+        for a in ([sum(amounts)] if netted and amounts else amounts):
+            self.wallet += a
+            self.income.append(dict(symbol=sym, incomeType="FUNDING_FEE", income=f"{a:.8f}", asset="USDT", time=ms, tranId=self._oid(), tradeId="", info=""))
+        self.rates.append(dict(symbol=sym, fundingRate=str(rate), fundingTime=ms, markPrice=str(mark)))
+
     def _oid(self):
         self._id += 1
         return self._id
@@ -73,12 +101,17 @@ class FakeExchange:
                 return d
         return None
 
-    def trigger(self, cid, price=None):
-        """The exchange fires a protective order."""
-        a = self.algos[cid]
-        px = price or float(a["triggerPrice"])
-        self._reduce(a["symbol"], a["positionSide"], float(a["quantity"]), px, self._oid())
-        a.update(algoStatus="TRIGGERED", actualPrice=str(px), actualOrderId=self._id)
+    def trigger(self, cid, price=None, part=1.0, status="TRIGGERED"):
+        """The exchange fires a stop-loss: a real order is made of it. part: the fraction of its size that fills before the order ends.
+        It takes what it can get from the SHARED position, exactly like Binance: it does not know which strategy owns what."""
+        a, oid = self.algos[cid], self._oid()
+        side = (a["symbol"], a["positionSide"])
+        px, qty = price or float(a["triggerPrice"]), round(min(float(a["quantity"]) * part, self.positions.get(side, 0)), 4)
+        if qty > 0:
+            self._reduce(*side, qty, px, oid)
+        self.by_id[oid] = dict(orderId=oid, symbol=a["symbol"], status="FILLED" if part == 1.0 else "EXPIRED", executedQty=str(qty), avgPrice=str(px), **self._stamp("updateTime"))
+        a.update(algoStatus=status, actualPrice=str(px), actualOrderId=str(oid))
+        return oid
 
     def _reduce(self, sym, ps, qty, px, oid):
         d = 1 if ps == "LONG" else -1
@@ -88,8 +121,7 @@ class FakeExchange:
         self.positions[(sym, ps)] = round(self.positions.get((sym, ps), 0) - qty, 8)
         if self.positions[(sym, ps)] <= 1e-12:
             self.positions.pop((sym, ps))
-        self.trades[oid] = [dict(orderId=oid, price=str(px), qty=str(qty), commission=str(round(qty * px * 0.0004, 6)),
-                                 commissionAsset="USDT", realizedPnl=str(round(pnl, 6)))]
+        self._trade(oid, px, qty, pnl)
 
     def handler(self, req: httpx.Request) -> httpx.Response:
         assert req.url.host == "demo-fapi.binance.com"
@@ -137,8 +169,7 @@ class FakeExchange:
                 old = self.positions.get((sym, ps), 0)
                 self.avg[(sym, ps)] = (self.avg.get((sym, ps), px) * old + px * qty) / (old + qty)
                 self.positions[(sym, ps)] = round(old + qty, 8)
-                self.trades[oid] = [dict(orderId=oid, price=str(px), qty=str(qty), commission=str(round(qty * px * 0.0004, 6)),
-                                         commissionAsset="USDT", realizedPnl="0")]
+                self._trade(oid, px, qty, 0.0)
             else:
                 if self.positions.get((sym, ps), 0) + 1e-12 < qty:
                     return err(-2022, "ReduceOnly Order is rejected")
@@ -154,13 +185,21 @@ class FakeExchange:
                 final.pop("avgPrice")
             if not opening and done != qty:
                 final.update(status="EXPIRED", executedQty=str(done))
-            self.orders[cid] = final
+            final.update(self._stamp("updateTime"))
+            self.orders[cid] = self.by_id[oid] = final
             if opening and self.fill_ratio:                                      # the answer is a partial snapshot of the order
                 snap = dict(final, status="PARTIALLY_FILLED", executedQty=str(round(float(q["quantity"]) * self.fill_ratio, 4)))
                 if self.fill_final == "partial":
                     snap["executedQty"] = str(qty)
                 return ok(snap)
             return ok(final)
+        if (method, path) == ("GET", ORDER) and "orderId" in q:
+            o = None if self.order_lookup_gone else self.by_id.get(int(q["orderId"]))
+            return err(-2013, "Order does not exist.") if not o else ok(dict(o, status="NEW", executedQty="0") if self.stop_order_working else o)
+        if (method, path) == ("GET", od.INCOME):
+            return ok([r for r in self.income if int(q["startTime"]) <= r["time"] <= int(q["endTime"])][:int(q["limit"])])
+        if (method, path) == ("GET", od.FUNDING_RATE):
+            return ok([r for r in self.rates if r["symbol"] == q["symbol"] and int(q["startTime"]) <= r["fundingTime"] <= int(q["endTime"])])
         if (method, path) == ("GET", ORDER):
             o = self.orders.get(q["origClientOrderId"])
             return ok(o) if o else err(-2013, "Order does not exist.")
@@ -237,6 +276,7 @@ def arm(tmp_path, symbols=("BTCUSDT",), **kw):
     a = exm.ArmState(symbols=list(symbols), max_order_notional=kw.get("max_order", 1000.0), max_total_notional=kw.get("max_total", 5000.0),
                      baseline_equity=5000.0, capital_per_strategy=kw.get("capital", 555.56), armed_at=T0.isoformat())
     exm.write_arm(tmp_path / "state", a)
+    inst._write_marker(tmp_path / "state", dict(instance="v2", created_at="t", first_start=dict(verified_empty_at="t", account=None)))
     return a
 
 
@@ -252,8 +292,8 @@ def rig(tmp_path, fx=None, armed=True, mode="demo", folder="exec", **kw):
     return ex, fx, g
 
 
-def sig(w=1.0, atr=500.0, coin="BTC", sid=1, fresh=True, t=T0):
-    return Signal(sid, "Trend following", "1d", t, {coin: w}, {coin: atr}, fresh=fresh)
+def sig(w=1.0, atr=500.0, coin="BTC", sid=1, fresh=True, was=None, t=T0):
+    return proven(sid, "Trend following", "1d", {coin: w}, {coin: atr}, t, None if was is None else {coin: was}, fresh=fresh)
 
 
 def step(ex, now, s, price=45000.0, coin="BTC"):
@@ -312,11 +352,11 @@ def test_halt_blocks_entries_but_never_exits_protection_or_cancels(tmp_path):
     step(ex, T0 + H, sig(sid=2))                                                      # another strategy: entry while halted
     assert len(fx.posts()) == n                                                       # no new entry
     step(ex, T0 + pd.Timedelta(hours=4), sig(w=0.0))                                  # exit signal allowed after 4h
-    assert not ex.legs and [w[2] for w in fx.writes()][-3:] == ["STOP_MARKET", "TAKE_PROFIT_MARKET", "SELL"]
+    assert not ex.legs and [w[2] for w in fx.writes()][-2:] == ["STOP_MARKET", "SELL"]
 
 
 # ====================================================================== strict validation
-EID, XID, SID, TID = "E-1-BTC-L-26122210", "X-1-BTC-L-26122210", "S-1-BTC-L-26122210", "T-1-BTC-L-26122210"
+EID, XID, SID, TID = "E-1-BTC-L-26122210-V2", "X-1-BTC-L-26122210-V2", "S-1-BTC-L-26122210-V2", "T-1-BTC-L-26122210-V2"
 ENTRY = dict(symbol="BTCUSDT", side="BUY", positionSide="LONG", type="MARKET", quantity="0.0123", newOrderRespType="RESULT", newClientOrderId=EID)
 EXIT = dict(ENTRY, side="SELL", newClientOrderId=XID)
 STOP = dict(algoType="CONDITIONAL", symbol="BTCUSDT", side="SELL", positionSide="LONG", type="STOP_MARKET", quantity="0.0123",
@@ -325,13 +365,15 @@ TP = dict(STOP, type="TAKE_PROFIT_MARKET", triggerPrice="46500.0", clientAlgoId=
 
 
 @pytest.mark.parametrize("m,p,params,kind", [
-    ("POST", ORDER, ENTRY, "entry"), ("POST", ORDER, dict(ENTRY, side="SELL", positionSide="SHORT", newClientOrderId="E-2-ADA-S-26122210",
+    ("POST", ORDER, ENTRY, "entry"), ("POST", ORDER, dict(ENTRY, side="SELL", positionSide="SHORT", newClientOrderId="E-2-ADA-S-26122210-V2",
                                                         symbol="ADAUSDT"), "entry"),
-    ("POST", ORDER, EXIT, "exit"), ("POST", ORDER, dict(EXIT, newClientOrderId="X3-1-BTC-L-26122210"), "exit"),
-    ("POST", ALGO, STOP, "stop"), ("POST", ALGO, TP, "take_profit"),
+    ("POST", ORDER, EXIT, "exit"), ("POST", ORDER, dict(EXIT, newClientOrderId="X3-1-BTC-L-26122210-V2"), "exit"),
+    ("POST", ALGO, STOP, "stop"),
     ("DELETE", ALGO, dict(symbol="BTCUSDT", clientAlgoId=SID), "cancel"),
-    ("GET", ORDER, dict(symbol="BTCUSDT", origClientOrderId=EID), "query"), ("GET", ALGO, dict(clientAlgoId=TID), "query"),
-    ("GET", od.TRADES, dict(symbol="BTCUSDT", orderId=123), "query"),
+    ("GET", ORDER, dict(symbol="BTCUSDT", origClientOrderId=EID), "query"), ("GET", ALGO, dict(clientAlgoId=SID), "query"),
+    ("GET", od.TRADES, dict(symbol="BTCUSDT", orderId=123), "query"), ("GET", ORDER, dict(symbol="BTCUSDT", orderId=123), "query"),
+    ("GET", od.INCOME, dict(incomeType="FUNDING_FEE", startTime=1, endTime=2, limit=1000), "query"),
+    ("GET", od.FUNDING_RATE, dict(symbol="BTCUSDT", startTime=1, endTime=2), "query"),
 ])
 def test_approved_requests_pass_validation(m, p, params, kind):
     assert od.validate_request(m, p, params) == kind
@@ -347,7 +389,9 @@ def test_approved_requests_pass_validation(m, p, params, kind):
     ("POST", ORDER, dict(EXIT, newClientOrderId=EID)), ("POST", ORDER, dict(ENTRY, side="BUY", positionSide="SHORT")),    # BUY/SHORT = exit
     ("POST", ORDER, {k: v for k, v in ENTRY.items() if k != "newClientOrderId"}),
     ("POST", ALGO, dict(STOP, type="LIMIT")), ("POST", ALGO, dict(STOP, workingType="CONTRACT_PRICE")),
-    ("POST", ALGO, dict(STOP, side="BUY")), ("POST", ALGO, dict(STOP, clientAlgoId=TID)), ("POST", ALGO, dict(TP, clientAlgoId=SID)),
+    ("POST", ALGO, dict(STOP, side="BUY")), ("POST", ALGO, dict(STOP, clientAlgoId=TID)),
+    ("POST", ALGO, TP), ("POST", ALGO, dict(TP, clientAlgoId=SID)), ("GET", ALGO, dict(clientAlgoId=TID)),                # Version 2 has no take-profit
+    ("GET", od.INCOME, dict(startTime=1, endTime=2, limit=1000)), ("GET", od.INCOME, dict(incomeType="TRANSFER", startTime=1, endTime=2, limit=1000)),
     ("POST", ALGO, dict(STOP, triggerPrice="0")), ("POST", ALGO, dict(STOP, closePosition="true")), ("POST", ALGO, dict(STOP, algoType="TWAP")),
     ("DELETE", ALGO, dict(symbol="BTCUSDT", clientAlgoId=EID)), ("DELETE", ALGO, dict(clientAlgoId=SID)),
     ("DELETE", ALGO, dict(symbol="BTCUSDT", clientAlgoId="not-ours")),
@@ -388,17 +432,16 @@ def test_gate_is_called_for_every_write_and_can_refuse(tmp_path):
     assert seen == ["entry", "stop", "cancel"] and fx.requests == []
 
 
-# ====================================================================== entry, SL/TP from the real fill
+# ====================================================================== entry, stop-loss from the real fill
 def test_entry_then_protection_from_the_real_fill_price(tmp_path):
     ex, fx, g = open_trade(tmp_path)
     leg = ex.legs["1:BTC"]
     assert leg["state"] == "OPEN" and leg["entry_price"] == 45010.0 and leg["qty"] == "0.0123"          # slipped +10 on the buy
-    assert Decimal(leg["sl_price"]) == Decimal("44260.0") and Decimal(leg["tp_price"]) == Decimal("46510.0")   # fill -/+ 1.5 / 3 x ATR(500)
-    assert leg["protect"] == dict(S="NEW", T="NEW")
+    assert Decimal(leg["sl_price"]) == Decimal("44260.0") and "tp_price" not in leg   # fill - 1.5 x ATR(500); no take-profit
+    assert leg["protect"] == dict(S="NEW")
     kinds = [(m, q.get("type")) for m, p, q in fx.requests if m == "POST"]
-    assert kinds == [("POST", "MARKET"), ("POST", "STOP_MARKET"), ("POST", "TAKE_PROFIT_MARKET")]
-    for c in ("S-1-BTC-L-26122210", "T-1-BTC-L-26122210"):
-        a = fx.algos[c]
+    assert kinds == [("POST", "MARKET"), ("POST", "STOP_MARKET")] and set(fx.algos) == {"S-1-BTC-L-26122210-V2"}
+    for a in fx.algos.values():
         assert a["quantity"] == "0.0123" and a["positionSide"] == "LONG" and a["side"] == "SELL" and a["workingType"] == "MARK_PRICE"
     assert fx.positions == {("BTCUSDT", "LONG"): 0.0123}
     p = ex.book.positions["1:BTC"]
@@ -409,8 +452,8 @@ def test_short_entry_mirrors(tmp_path):
     ex, fx, g = rig(tmp_path)
     step(ex, T0, sig(w=-1.0))
     leg = ex.legs["1:BTC"]
-    assert leg["entry_price"] == 44990.0 and Decimal(leg["sl_price"]) == Decimal("45740.0") and Decimal(leg["tp_price"]) == Decimal("43490.0")
-    assert fx.algos["S-1-BTC-S-26122210"]["side"] == "BUY" and fx.positions == {("BTCUSDT", "SHORT"): 0.0123}
+    assert leg["entry_price"] == 44990.0 and Decimal(leg["sl_price"]) == Decimal("45740.0")
+    assert fx.algos["S-1-BTC-S-26122210-V2"]["side"] == "BUY" and fx.positions == {("BTCUSDT", "SHORT"): 0.0123}
 
 
 def test_journal_is_written_before_the_order_is_sent(tmp_path):
@@ -418,8 +461,8 @@ def test_journal_is_written_before_the_order_is_sent(tmp_path):
     ex, fx, g = rig(tmp_path)
     fx.before = lambda req: seen.append({r["client_id"]: r["status"] for r in json.loads(ex.journal.path.read_text())["records"]})
     step(ex, T0, sig())
-    assert seen[0]["E-1-BTC-L-26122210"] == "SENT"            # on disk, already marked SENT, before the exchange saw it
-    assert ex.journal.get("E-1-BTC-L-26122210")["status"] == "FILLED"
+    assert seen[0]["E-1-BTC-L-26122210-V2"] == "SENT"            # on disk, already marked SENT, before the exchange saw it
+    assert ex.journal.get("E-1-BTC-L-26122210-V2")["status"] == "FILLED"
 
 
 @pytest.mark.parametrize("kw,fxset,why", [
@@ -458,13 +501,13 @@ def test_repeated_polls_and_restarts_never_send_a_second_entry(tmp_path):
         step(ex, T0 + pd.Timedelta(minutes=i), sig())
     ex2, _, _ = rig(tmp_path, fx=fx)                                                # restart: new objects, same files and exchange
     step(ex2, T0 + pd.Timedelta(minutes=10), sig())
-    assert len(fx.posts()) == 1 and len(fx.posts(ALGO)) == 2 and fx.positions == {("BTCUSDT", "LONG"): 0.0123}
+    assert len(fx.posts()) == 1 and len(fx.posts(ALGO)) == 1 and fx.positions == {("BTCUSDT", "LONG"): 0.0123}
 
 
 def test_exchange_duplicate_id_is_resolved_by_lookup_not_resent(tmp_path):
     ex, fx, g = open_trade(tmp_path)
     # force the same entry id to be sent again: the exchange answers 'duplicated' -> we look it up instead of re-sending
-    cid = "E-1-BTC-L-26122210"
+    cid = "E-1-BTC-L-26122210-V2"
     out = ex._send(cid, "POST", ORDER, dict(ENTRY), ex._order_resolver("BTCUSDT", cid))
     assert out[0] == "ok" and out[1]["clientOrderId"] == cid and len(fx.orders) == 1 and fx.positions == {("BTCUSDT", "LONG"): 0.0123}
 
@@ -474,8 +517,8 @@ def test_response_lost_after_the_order_filled_is_resolved_without_resend(tmp_pat
     fx.script.append(("POST", ORDER, "timeout_processed"))
     ex, fx, g = rig(tmp_path, fx=fx)
     step(ex, T0, sig())
-    assert len(fx.posts()) == 1 and ex.legs["1:BTC"]["state"] == "OPEN" and ex.legs["1:BTC"]["protect"] == dict(S="NEW", T="NEW")
-    assert ex.journal.get("E-1-BTC-L-26122210")["resolved_by_lookup"] is True and g.halted() is None
+    assert len(fx.posts()) == 1 and ex.legs["1:BTC"]["state"] == "OPEN" and ex.legs["1:BTC"]["protect"] == dict(S="NEW")
+    assert ex.journal.get("E-1-BTC-L-26122210-V2")["resolved_by_lookup"] is True and g.halted() is None
 
 
 def test_order_that_never_reached_the_exchange_is_confirmed_absent_and_not_resent(tmp_path):
@@ -485,7 +528,7 @@ def test_order_that_never_reached_the_exchange_is_confirmed_absent_and_not_resen
     step(ex, T0, sig())
     step(ex, T0 + pd.Timedelta(minutes=1), sig())
     assert len(fx.posts()) == 1 and not fx.positions and not ex.legs and not ex.book.positions
-    assert ex.journal.get("E-1-BTC-L-26122210")["status"] == "NOT_PLACED"
+    assert ex.journal.get("E-1-BTC-L-26122210-V2")["status"] == "NOT_PLACED"
 
 
 def test_unresolvable_outcome_halts_and_never_resends(tmp_path):
@@ -505,7 +548,7 @@ def test_rejected_entry_is_not_retried_in_the_same_hour(tmp_path):
     ex, fx, g = rig(tmp_path, fx=fx)
     step(ex, T0, sig())
     step(ex, T0 + pd.Timedelta(minutes=5), sig())
-    assert len(fx.posts()) == 1 and not ex.legs and ex.journal.get("E-1-BTC-L-26122210")["status"] == "REJECTED"
+    assert len(fx.posts()) == 1 and not ex.legs and ex.journal.get("E-1-BTC-L-26122210-V2")["status"] == "REJECTED"
 
 
 def test_repeated_order_errors_halt(tmp_path):
@@ -517,7 +560,7 @@ def test_repeated_order_errors_halt(tmp_path):
     assert g.halted() and g.halted()["source"] == "order-errors"
 
 
-# ====================================================================== SL / TP handling
+# ====================================================================== stop-loss handling
 def test_failed_stop_loss_closes_the_position_at_once_and_halts(tmp_path):
     fx = FakeExchange()
     fx.reject_algo = {"STOP_MARKET"}
@@ -528,24 +571,20 @@ def test_failed_stop_loss_closes_the_position_at_once_and_halts(tmp_path):
     assert [w[2] for w in fx.writes()][-1] == "SELL"                                   # the exit market order
 
 
-def test_failed_take_profit_now_also_closes_at_once_and_halts(tmp_path):
-    """New rule: any failure after the entry (SL or TP) means emergency close, verified flat, halt. The strategy trade never continues."""
-    fx = FakeExchange()
-    fx.reject_algo = {"TAKE_PROFIT_MARKET"}
-    ex, fx, g = rig(tmp_path, fx=fx)
-    step(ex, T0, sig())
-    assert not fx.positions and "1:BTC" not in ex.legs and g.halted()["source"] == "protection"
-    assert ex.trades[-1]["reason"] == "protection_failed" and all(a["algoStatus"] != "NEW" for a in fx.algos.values())
-    assert [r["status"] for r in ex.journal.records if r["kind"] == "emergency_close"] == ["FLAT"]
-
-
-def test_a_protective_order_that_goes_missing_later_is_still_repaired_on_recovery(tmp_path):
+def test_a_big_gain_closes_nothing_because_there_is_no_take_profit(tmp_path):
     ex, fx, g = open_trade(tmp_path)
-    fx.algos["T-1-BTC-L-26122210"]["algoStatus"] = "CANCELED"                           # e.g. cancelled by hand on the exchange
-    ex.legs["1:BTC"]["protect"]["T"] = "MISSING"
+    n = len(fx.writes())
+    step(ex, T0 + pd.Timedelta(minutes=5), sig(), price=60000.0)
+    assert len(fx.writes()) == n and ex.legs["1:BTC"]["state"] == "OPEN" and fx.algos["S-1-BTC-L-26122210-V2"]["algoStatus"] == "NEW"
+
+
+def test_a_stop_that_goes_missing_later_is_still_repaired_on_recovery(tmp_path):
+    ex, fx, g = open_trade(tmp_path)
+    fx.algos["S-1-BTC-L-26122210-V2"]["algoStatus"] = "CANCELED"                           # e.g. cancelled by hand on the exchange
+    ex.legs["1:BTC"]["protect"]["S"] = "MISSING"
     rec = ex.reconcile_and_repair(fx.state(), T0 + pd.Timedelta(minutes=2))
     assert any(f.kind == "missing_protection" for f in rec.findings)
-    assert ex.legs["1:BTC"]["protect"] == dict(S="NEW", T="NEW") and fx.algos["T-1-BTC-L-26122210"]["algoStatus"] == "NEW"
+    assert ex.legs["1:BTC"]["protect"] == dict(S="NEW") and fx.algos["S1-1-BTC-L-26122210-V2"]["algoStatus"] == "NEW"        # a fresh id
 
 
 # ====================================================================== 4-24h exits
@@ -555,7 +594,7 @@ def test_signal_exit_blocked_before_4h_then_cancel_and_close_at_4h(tmp_path):
     step(ex, T0 + pd.Timedelta(hours=3, minutes=59), sig(w=0.0))
     assert len(fx.writes()) == n and "1:BTC" in ex.legs
     step(ex, T0 + pd.Timedelta(hours=4), sig(w=0.0))
-    assert fx.writes()[n:] == [("DELETE", ALGO, "STOP_MARKET"), ("DELETE", ALGO, "TAKE_PROFIT_MARKET"), ("POST", ORDER, "SELL")]
+    assert fx.writes()[n:] == [("DELETE", ALGO, "STOP_MARKET"), ("POST", ORDER, "SELL")]
     assert not fx.positions and "1:BTC" not in ex.legs and all(a["algoStatus"] == "CANCELED" for a in fx.algos.values())
     t = ex.trades[-1]
     assert t["reason"] == "signal" and t["closed_by"] == "bot market order" and t["pnl_source"] == "fills" and t["hold_hours"] == pytest.approx(4.0)
@@ -582,13 +621,14 @@ def test_actual_pnl_uses_real_fills_and_fees(tmp_path):
 
 def test_exchange_side_stop_loss_is_detected_and_recorded_without_a_second_order(tmp_path):
     ex, fx, g = open_trade(tmp_path)
-    fx.trigger("S-1-BTC-L-26122210")                                                   # the exchange fires the stop
+    fx.now_ms = int((T0 + pd.Timedelta(minutes=20)).timestamp() * 1000)
+    fx.trigger("S-1-BTC-L-26122210-V2")                                                   # the exchange fires the stop
     n = len(fx.posts())
     step(ex, T0 + pd.Timedelta(minutes=30), sig(), price=44000.0)                       # book sees the price through the stop
     assert len(fx.posts()) == n and not fx.positions                                    # no extra market order
     t = ex.trades[-1]
     assert t["reason"] == "sl" and t["closed_by"] == "exchange order" and t["exit_price"] == 44260.0
-    assert fx.algos["T-1-BTC-L-26122210"]["algoStatus"] == "CANCELED"                   # the sibling was cancelled
+    assert t["hold_hours"] == pytest.approx(0.33) and pd.Timestamp(t["time"]) == T0 + pd.Timedelta(minutes=20)          # Binance's time, not ours
     assert t["net_pnl"] < 0
 
 
@@ -628,21 +668,20 @@ def test_restart_keeps_the_hold_timer_and_still_exits_at_4h(tmp_path):
 
 def test_stop_loss_fired_while_the_app_was_down_is_found_on_restart(tmp_path):
     ex, fx, g = open_trade(tmp_path)
-    fx.trigger("S-1-BTC-L-26122210")
+    fx.trigger("S-1-BTC-L-26122210-V2")
     ex2, _, g2 = rig(tmp_path, fx=fx)
     ex2.resolve_unfinished_orders(T0 + pd.Timedelta(hours=2))
     rec = ex2.reconcile_and_repair(fx.state(), T0 + pd.Timedelta(hours=2))
     assert "1:BTC" not in ex2.legs and "1:BTC" not in ex2.book.positions and g2.halted() is None
     assert ex2.trades[-1]["reason"] == "sl" and ex2.trades[-1]["closed_by"].startswith("exchange order")
-    assert fx.algos["T-1-BTC-L-26122210"]["algoStatus"] == "CANCELED"                 # the sibling is cancelled, not left behind
 
 
 def test_missing_protective_order_is_recreated_after_restart(tmp_path):
     ex, fx, g = open_trade(tmp_path)
-    fx.algos["T-1-BTC-L-26122210"]["algoStatus"] = "CANCELED"                          # someone cancelled it
+    fx.algos["S-1-BTC-L-26122210-V2"]["algoStatus"] = "CANCELED"                          # someone cancelled it
     ex2, _, g2 = rig(tmp_path, fx=fx)
     ex2.reconcile_and_repair(fx.state(), T0 + pd.Timedelta(hours=1))
-    assert fx.algos["T-1-BTC-L-26122210"]["algoStatus"] == "NEW" and g2.halted() is None
+    assert fx.algos["S1-1-BTC-L-26122210-V2"]["algoStatus"] == "NEW" and g2.halted() is None
 
 
 def test_position_we_did_not_open_halts_and_is_left_alone(tmp_path):
@@ -669,12 +708,12 @@ def test_position_vanished_without_a_fired_protection_halts(tmp_path):
 
 def test_crash_after_journal_but_before_send_is_settled_on_restart(tmp_path):
     ex, fx, g = rig(tmp_path)
-    cid = "E-1-BTC-L-26122210"
+    cid = "E-1-BTC-L-26122210-V2"
     ex.journal.add(dict(client_id=cid, kind="entry", status="PLANNED", request=dict(ENTRY), position_key="1:BTC", strategy="x", sid=1,
                         coin="BTC", time=T0.isoformat()))
     ex.legs["1:BTC"] = dict(key="1:BTC", sid=1, name="Trend following", coin="BTC", symbol="BTCUSDT", dir=1, ids=exm.client_ids(
         "1:BTC:1:2026-12-22T10:00:00+00:00"), state="PLANNED", pside="LONG", close_side="SELL", ref_price=45000.0, sl_dist=750.0,
-        tp_dist=1500.0, entry_time=T0.isoformat(), protect=dict(S="NONE", T="NONE"), exit_attempts=0, book_pos={})
+        entry_time=T0.isoformat(), protect=dict(S="NONE"), exit_attempts=0, book_pos={})
     ex._save()
     ex2, _, g2 = rig(tmp_path, fx=fx)
     ex2.resolve_unfinished_orders(T0)                                                   # nothing on the exchange: confirmed absent
@@ -683,21 +722,21 @@ def test_crash_after_journal_but_before_send_is_settled_on_restart(tmp_path):
 
 def test_crash_after_send_before_bookkeeping_adopts_the_filled_order_and_protects_it(tmp_path):
     ex, fx, g = rig(tmp_path)
-    cid = "E-1-BTC-L-26122210"
+    cid = "E-1-BTC-L-26122210-V2"
     ex.journal.add(dict(client_id=cid, kind="entry", status="SENT", request=dict(ENTRY), position_key="1:BTC", strategy="x", sid=1,
                         coin="BTC", time=T0.isoformat()))
     ex.legs["1:BTC"] = dict(key="1:BTC", sid=1, name="Trend following", coin="BTC", symbol="BTCUSDT", dir=1, ids=exm.client_ids(
         "1:BTC:1:2026-12-22T10:00:00+00:00"), state="PLANNED", pside="LONG", close_side="SELL", ref_price=45000.0, sl_dist=750.0,
-        tp_dist=1500.0, entry_time=T0.isoformat(), protect=dict(S="NONE", T="NONE"), exit_attempts=0, book_pos={})
+        entry_time=T0.isoformat(), protect=dict(S="NONE"), exit_attempts=0, book_pos={})
     ex._save()
     fx.orders[cid] = dict(orderId=5, clientOrderId=cid, status="FILLED", avgPrice="45010", executedQty="0.0123")   # it DID fill
     fx.positions[("BTCUSDT", "LONG")] = 0.0123
     ex2, _, g2 = rig(tmp_path, fx=fx)
     ex2.resolve_unfinished_orders(T0)
     leg = ex2.legs["1:BTC"]
-    assert leg["state"] == "OPEN" and leg["entry_price"] == 45010.0 and leg["protect"] == dict(S="NEW", T="NEW")
+    assert leg["state"] == "OPEN" and leg["entry_price"] == 45010.0 and leg["protect"] == dict(S="NEW")
     assert len(fx.posts()) == 0                                                         # the entry was NOT re-sent
-    assert len(fx.posts(ALGO)) == 2
+    assert len(fx.posts(ALGO)) == 1
 
 
 def test_book_position_without_an_order_record_is_dropped_as_phantom(tmp_path):
@@ -716,8 +755,8 @@ def test_damaged_execution_state_is_set_aside_and_halts(tmp_path):
 
 # ====================================================================== secrets, separation, first test trade
 def test_no_secret_in_any_execution_record(tmp_path, monkeypatch, caplog):
-    monkeypatch.setenv("BINANCE_DEMO_API_KEY", KEY)
-    monkeypatch.setenv("BINANCE_DEMO_API_SECRET", SECRET)
+    monkeypatch.setenv("V2_BINANCE_DEMO_API_KEY", KEY)
+    monkeypatch.setenv("V2_BINANCE_DEMO_API_SECRET", SECRET)
     ex, fx, g = open_trade(tmp_path)
     step(ex, T0 + pd.Timedelta(hours=4), sig(w=0.0))
     for f in (tmp_path / "exec").glob("*.json"):
@@ -739,7 +778,7 @@ def test_first_test_trade_full_lifecycle_uses_one_minimum_size_btc_position(tmp_
     assert out["opened"] and out["closed"] and out["stop_visible_on_exchange"] and not fx.positions
     q = float(fx.posts()[0][2]["quantity"])
     assert q * 45000 >= 50 and q * 45000 <= 200 and out["plan"]["notional"] == pytest.approx(q * 45000, abs=0.01)
-    assert [w[2] for w in fx.writes()] == ["BUY", "STOP_MARKET", "TAKE_PROFIT_MARKET", "STOP_MARKET", "TAKE_PROFIT_MARKET", "SELL"]
+    assert [w[2] for w in fx.writes()] == ["BUY", "STOP_MARKET", "STOP_MARKET", "SELL"]
     assert out["trade"]["pnl_source"] == "fills" and ex.trades[-1]["strategy"] == "First test trade"
     with pytest.raises(RuntimeError):                                                    # cap protects the test trade too
         first_trade.plan(rig(tmp_path / "x", max_order=20.0)[0], 45000.0)
@@ -812,7 +851,7 @@ def test_first_trade_closes_and_cancels_protection_even_if_interrupted_while_wai
     with pytest.raises(KeyboardInterrupt):
         ft.run(ex, 45000.0, T0, hold_seconds=300, sleep=boom, say=lambda *a: None)
     assert not fx.positions and "0:BTC" not in ex.legs
-    assert [w[2] for w in fx.writes()][-3:] == ["STOP_MARKET", "TAKE_PROFIT_MARKET", "SELL"]        # both protective orders cancelled, then exit
+    assert [w[2] for w in fx.writes()][-2:] == ["STOP_MARKET", "SELL"]        # the stop is cancelled, then the exit
 
 
 def test_first_trade_script_has_bounded_hold_option_and_touches_no_strategy_code():
@@ -825,25 +864,24 @@ def test_first_trade_script_has_bounded_hold_option_and_touches_no_strategy_code
     assert imports and not any("book" in l or "strateg" in l for l in imports)         # no Book / strategy imports at all
 
 
-def test_first_trade_confirms_position_and_both_protective_orders_before_the_hold(tmp_path):
+def test_first_trade_confirms_the_position_and_its_stop_before_the_hold(tmp_path):
     from src.live import first_trade as ft
     ex, fx, g = rig(tmp_path, max_order=200.0)
     fx.slip = 0.0
     order, slept = [], []
     out = ft.run(ex, 45000.0, T0, hold_seconds=60, sleep=lambda s: slept.append(s), say=lambda *a: order.append(a))
     v = out["verify"]
-    assert v["ok"] and v["sl_active"] and v["tp_active"] and v["position_qty"] == pytest.approx(float(out["plan"]["qty"]))
-    assert v["sl"]["status"] and v["tp"]["status"] and not out.get("aborted") and sum(slept) == 60
+    assert v["ok"] and v["sl_active"] and v["position_qty"] == pytest.approx(float(out["plan"]["qty"]))
+    assert v["sl"]["status"] and "tp" not in v and not out.get("aborted") and sum(slept) == 60
     assert any("CONFIRMED" in str(a) for a in order)
 
 
-@pytest.mark.parametrize("missing", ["S", "T"])
-def test_first_trade_unconfirmed_protection_means_no_hold_emergency_close_and_halt(tmp_path, missing):
+def test_first_trade_unconfirmed_protection_means_no_hold_emergency_close_and_halt(tmp_path):
     from src.live import first_trade as ft
     ex, fx, g = rig(tmp_path, max_order=200.0)
     fx.slip = 0.0
     real = ex._algo_state
-    ex._algo_state = lambda leg, which: ("absent", {}) if which == missing and leg["state"] == "OPEN" else real(leg, which)
+    ex._algo_state = lambda leg: ("absent", {}) if leg["state"] == "OPEN" else real(leg)
     slept = []
     out = ft.run(ex, 45000.0, T0, hold_seconds=300, sleep=slept.append, say=lambda *a: None)
     assert out["aborted"] and out["closed"] and not fx.positions and "verify" not in out        # stopped inside the entry, before any hold
@@ -866,7 +904,7 @@ def _statuses(ex):
     return [r["status"] for r in ex.journal.records if r["kind"] == "emergency_close"]
 
 
-def test_entry_without_any_price_in_the_answer_uses_binance_fills_for_sl_tp_and_fee(tmp_path):
+def test_entry_without_any_price_in_the_answer_uses_binance_fills_for_the_stop_and_the_fee(tmp_path):
     """The real demo answers a market order with NO avgPrice/cumQuote (this is what broke the first test trade)."""
     fx = FakeExchange()
     fx.omit_price = True
@@ -874,8 +912,8 @@ def test_entry_without_any_price_in_the_answer_uses_binance_fills_for_sl_tp_and_
     step(ex, T0, sig())
     leg = ex.legs["1:BTC"]
     assert leg["entry_price"] == 45010.0 and leg["entry_fee"] == pytest.approx(float(leg["qty"]) * 45010.0 * 0.0004, rel=1e-3)
-    assert float(leg["sl_price"]) == pytest.approx(45010.0 - 750.0, abs=0.1) and float(leg["tp_price"]) == pytest.approx(45010.0 + 1500.0, abs=0.1)
-    assert leg["protect"] == dict(S="NEW", T="NEW") and g.halted() is None
+    assert float(leg["sl_price"]) == pytest.approx(45010.0 - 750.0, abs=0.1)
+    assert leg["protect"] == dict(S="NEW") and g.halted() is None
     assert next(r for r in ex.journal.records if r["kind"] == "entry")["fill"]["price_source"] == "userTrades"
 
 
@@ -916,7 +954,7 @@ def test_entry_with_no_price_anywhere_is_closed_at_once_verified_flat_and_halted
     step(ex, T0, sig())
     assert not fx.positions and "1:BTC" not in ex.legs and "1:BTC" not in ex.book.positions
     assert g.halted()["source"] == "protection" and "fill price" in g.halted()["reason"]
-    assert _statuses(ex) == ["FLAT"] and [w for w in fx.writes() if w[1] == ALGO] == []     # no SL/TP was ever sent with a made-up price
+    assert _statuses(ex) == ["FLAT"] and [w for w in fx.writes() if w[1] == ALGO] == []     # no stop was ever sent with a made-up price
     t = ex.trades[-1]
     assert t["reason"] == "protection_failed" and t["pnl_source"] == "unavailable"
     assert t["entry_price"] is None and t["exit_price"] is None and t["net_pnl"] is None   # never a fake 0: empty when it is unknown
@@ -957,7 +995,7 @@ def test_exit_without_price_in_the_answer_takes_price_fee_and_pnl_from_the_fills
 def test_exit_with_nothing_readable_records_empty_figures_never_zero(tmp_path):
     ex, fx, g = open_trade(tmp_path)
     leg = ex.legs["1:BTC"]
-    leg["entry_price"] = 0.0                                                    # (as after the first incident)
+    leg.update(entry_price=0.0, entry_fills=None)                               # (as after the first incident)
     orig = fx._route
 
     def route(method, path, q, orig=orig):
@@ -976,14 +1014,14 @@ def test_exit_with_nothing_readable_records_empty_figures_never_zero(tmp_path):
     assert not fx.positions and "1:BTC" not in ex.legs
 
 
-def test_partial_fill_snapshot_that_completes_uses_the_final_quantity_for_sl_and_tp(tmp_path):
+def test_partial_fill_snapshot_that_completes_uses_the_final_quantity_for_the_stop(tmp_path):
     fx = FakeExchange()
     fx.omit_price, fx.fill_ratio, fx.fill_final = True, 0.6, "full"
     ex, fx, g = rig(tmp_path, fx=fx)
     step(ex, T0, sig())
     leg = ex.legs["1:BTC"]
     pos = fx.positions[("BTCUSDT", "LONG")]
-    assert float(leg["qty"]) == pytest.approx(pos) and leg["protect"] == dict(S="NEW", T="NEW")
+    assert float(leg["qty"]) == pytest.approx(pos) and leg["protect"] == dict(S="NEW")
     assert all(float(a["quantity"]) == pytest.approx(pos) for a in fx.algos.values()) and g.halted() is None
 
 
@@ -1019,23 +1057,12 @@ def test_stop_loss_placement_failure_emergency_close_verified_flat_and_halted(tm
     assert not any(a["algoStatus"] == "NEW" for a in fx.algos.values())
 
 
-@pytest.mark.parametrize("omit", [False, True])
-def test_take_profit_placement_failure_emergency_close_cancels_the_stop_verified_flat_and_halted(tmp_path, omit):
-    fx = FakeExchange()
-    fx.omit_price, fx.reject_algo = omit, {"TAKE_PROFIT_MARKET"}
-    ex, fx, g = rig(tmp_path, fx=fx)
-    step(ex, T0, sig())
-    assert not fx.positions and "1:BTC" not in ex.legs and g.halted()["source"] == "protection"
-    assert _statuses(ex) == ["FLAT"] and fx.algos["S-1-BTC-L-26122210"]["algoStatus"] == "CANCELED"   # the already-placed stop was cleaned up
-    assert [w[2] for w in fx.writes()][-2:] == ["STOP_MARKET", "SELL"]
-
-
 def test_protective_order_that_is_placed_but_never_shows_active_is_not_trusted(tmp_path):
     ex, fx, g = rig(tmp_path)
     orig = fx._route
 
     def route(method, path, q, orig=orig):
-        if (method, path) == ("GET", ALGO) and q["clientAlgoId"].startswith("T-"):
+        if (method, path) == ("GET", ALGO) and q["clientAlgoId"].startswith("S-"):
             return httpx.Response(400, json=dict(code=-2013, msg="Order does not exist."))
         return orig(method, path, q)
 
@@ -1064,10 +1091,10 @@ def test_a_protective_request_refused_by_our_own_validation_is_a_clean_rejection
     ex, fx, g = open_trade(tmp_path)
     leg = ex.legs["1:BTC"]
     leg["sl_price"] = "-672.4"
-    leg["ids"]["S"] = "S-9-BTC-L-26122210"
-    assert ex._protect(leg, "S") is False                                        # no exception
-    rec = ex.journal.get("S-9-BTC-L-26122210")
-    assert rec["status"] == "REJECTED" and "not sent" in rec["error"] and "S-9-BTC-L-26122210" not in fx.algos
+    leg["ids"]["S"] = "S-9-BTC-L-26122210-V2"
+    assert ex._protect(leg) is False                                        # no exception
+    rec = ex.journal.get("S-9-BTC-L-26122210-V2")
+    assert rec["status"] == "REJECTED" and "not sent" in rec["error"] and "S-9-BTC-L-26122210-V2" not in fx.algos
 
 
 def test_emergency_close_that_fails_leaves_the_leg_closing_halted_not_flat_and_keeps_retrying(tmp_path):
@@ -1077,7 +1104,7 @@ def test_emergency_close_that_fails_leaves_the_leg_closing_halted_not_flat_and_k
     step(ex, T0, sig())
     assert fx.positions and ex.legs["1:BTC"]["state"] == "CLOSING"               # still open on the exchange, and we know it
     assert g.halted()["source"] == "protection" and _statuses(ex) == ["NOT_FLAT"]
-    assert ex.journal.get("V-E-1-BTC-L-26122210")["why"]
+    assert ex.journal.get("V-E-1-BTC-L-26122210-V2")["why"]
     fx.reject_exit = False                                                       # exchange recovers: the pending exit is retried
     ex.retry_pending(T0 + pd.Timedelta(minutes=1))
     assert not fx.positions and "1:BTC" not in ex.legs and ex.trades[-1]["reason"] == "protection_failed"
@@ -1089,7 +1116,7 @@ def test_position_that_never_shows_flat_is_reported_not_flat_and_stays_halted(tm
     ex, fx, g = rig(tmp_path, fx=fx)
     step(ex, T0, sig())
     assert _statuses(ex) == ["NOT_FLAT"] and g.halted()["source"] == "protection"       # first (root-cause) reason is the one kept
-    assert ex.journal.get("V-E-1-BTC-L-26122210")["status"] == "NOT_FLAT"
+    assert ex.journal.get("V-E-1-BTC-L-26122210-V2")["status"] == "NOT_FLAT"
 
 
 def test_first_test_trade_with_realistic_answers_confirms_before_the_hold_and_reports_real_fills(tmp_path):
@@ -1157,5 +1184,5 @@ def test_monitor_halts_on_a_mismatch_only_from_a_current_reading(tmp_path, age, 
     m = Monitor(settings(state_dir=tmp_path / "state"), feed=_NoFeed(), demo=Acct(), executor=ex, safety=g)
     m._safety_tick = lambda: None
     ex.step = lambda *a, **k: None
-    m._executor_cycle(T0, [], {}, {}, True)
+    m._executor_cycle(T0, [], {}, True)
     assert bool(g.halted()) is halted

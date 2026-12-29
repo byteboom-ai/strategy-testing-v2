@@ -1,13 +1,13 @@
 """Restart-recovery drill (Binance DEMO only): does the EXISTING recovery code find a running position and its protection again?
 
 Three separate program runs (scripts/restart_drill.py), so the "restart" is a real one - a new process that knows nothing but the files:
-  open     one tiny BTCUSDT long with stop-loss + take-profit (same executor code as the strategies), confirmed on the exchange, then the
+  open     one tiny BTCUSDT long with its stop-loss (same executor code as the strategies), confirmed on the exchange, then the
            program ENDS and leaves the position open (this is the "program stopped" moment);
   recover  a fresh executor loads its files and runs the real recovery (resolve_unfinished_orders + reconcile_and_repair), twice (two
            restarts in a row), with every order-sending call BLOCKED: if recovery needs to send anything, that is reported as a failure;
   close    cancels the protection, closes the position, checks the account is flat.
 
-Isolation: its own folder (state/demo_exec_drill/), its own strategy id (99, so its client order ids can never collide with a strategy's
+Isolation: its own folder (state_v2/demo_exec_drill/), its own strategy id (99, so its client order ids can never collide with a strategy's
 or the first test trades'), its own Book. It never imports a strategy or the engine, and the recovery phase checks that the paper state,
 the strategy execution records and the incident records are byte-for-byte unchanged.
 """
@@ -97,13 +97,13 @@ def _journal_view(ex: DemoExecutor) -> list:
 
 # ---------------------------------------------------------------------- phase 1: open
 def open_phase(ex: DemoExecutor, guard, price: float, now: pd.Timestamp, sleep, say=print) -> dict:
-    """Entry + SL/TP (same code as the strategies), both protective orders confirmed on Binance, then STOP (position stays open)."""
+    """Entry + stop-loss (same code as the strategies), confirmed on Binance, then STOP (position stays open)."""
     pl = first_trade.plan(ex, price)
     p = dict(key=DRILL_KEY, sid=DRILL_SID, name="Restart drill", coin=DRILL_COIN, dir=1, side="long", entry_price=price,
-             notional=pl["notional"], sl=pl["sl"], tp=pl["tp"], carry=False, manual=True, entry_time=now.isoformat(),
+             notional=pl["notional"], sl=pl["sl"], carry=False, manual=True, entry_time=now.isoformat(),
              entry_key=f"{DRILL_SID}:{DRILL_COIN}:1:{now.floor('1h').isoformat()}")
     out = dict(plan=pl)
-    say(f"1. entry: BUY LONG {pl['qty']} {SYMBOL} (~{pl['notional']} USDT), stop {pl['sl']} / target {pl['tp']} from the real fill")
+    say(f"1. entry: BUY LONG {pl['qty']} {SYMBOL} (~{pl['notional']} USDT), stop {pl['sl']} from the real fill")
     try:
         opened = ex.open_leg(p, now)
     except BaseException as e:  # noqa: BLE001  (anything at all after the order may have gone out: close it, then re-raise)
@@ -124,13 +124,12 @@ def open_phase(ex: DemoExecutor, guard, price: float, now: pd.Timestamp, sleep, 
         raise
     if not out["verify"]["ok"]:
         say("   NOT CONFIRMED on Binance Demo:", out["verify"]["problems"], "-> emergency close and halt")
-        ex._abort_leg(leg, pd.Timestamp.now(tz="UTC"), "drill: position/SL/TP not confirmed on exchange (" + "; ".join(out["verify"]["problems"]) + ")")
+        ex._abort_leg(leg, pd.Timestamp.now(tz="UTC"), "drill: position/stop-loss not confirmed on exchange (" + "; ".join(out["verify"]["problems"]) + ")")
         out.update(aborted=True, closed=DRILL_KEY not in ex.legs)
         return out
     v = out["verify"]
-    say(f"   CONFIRMED on Binance Demo: position {v['position_qty']} BTC LONG; stop {v['sl']['status']} (algoId {v['sl']['algo_id']}), "
-        f"target {v['tp']['status']} (algoId {v['tp']['algo_id']})")
-    out["leg"] = {k: leg[k] for k in ("key", "state", "qty", "entry_price", "sl_price", "tp_price", "ids", "protect", "entry_order_id")}
+    say(f"   CONFIRMED on Binance Demo: position {v['position_qty']} BTC LONG; stop {v['sl']['status']} (algoId {v['sl']['algo_id']})")
+    out["leg"] = {k: leg[k] for k in ("key", "state", "qty", "entry_price", "sl_price", "ids", "protect", "entry_order_id")}
     out["protected_files"] = protected_files(ex.state_dir)
     return out
 
@@ -163,16 +162,14 @@ def recover_once(settings, rules, guard, now, transport=None, sleep=None) -> dic
     mine = [(s, side, q) for s, side, q in view["positions"]]
     _check(checks, "Binance shows exactly this one position, same size", mine == [(SYMBOL, "LONG", qty)], f"exchange {mine}, record {qty}")
     algo = {a.get("clientAlgoId"): a for a in view["algo"]}
-    sid_, tid_ = leg0["ids"]["S"], leg0["ids"]["T"]
-    _check(checks, "exactly one stop-loss and one take-profit are active on Binance (no duplicates, nothing else)",
-           sorted(algo) == sorted([sid_, tid_]) and len(view["algo"]) == 2, f"conditional orders on exchange: {sorted(algo)}")
+    sid_ = leg0["ids"]["S"]
+    _check(checks, "exactly one stop-loss is active on Binance (no duplicate, nothing else)",
+           sorted(algo) == [sid_] and len(view["algo"]) == 1, f"conditional orders on exchange: {sorted(algo)}")
     jr = {r["client_id"]: r for r in ex.journal.records}
-    same_ids = all(str((jr.get(c, {}).get("response") or {}).get("algoId")) == str(algo.get(c, {}).get("algoId")) for c in (sid_, tid_))
-    _check(checks, "the protective orders are the very same ones placed before the restart (same algoIds)", same_ids and bool(algo),
-           f"SL {algo.get(sid_, {}).get('algoId')}, TP {algo.get(tid_, {}).get('algoId')}")
-    trig_ok = (float(algo.get(sid_, {}).get("triggerPrice", 0)) == float(leg0["sl_price"])
-               and float(algo.get(tid_, {}).get("triggerPrice", 0)) == float(leg0["tp_price"]))
-    _check(checks, "stop and target prices are unchanged", trig_ok, f"SL {leg0['sl_price']}, TP {leg0['tp_price']}")
+    same_id = str((jr.get(sid_, {}).get("response") or {}).get("algoId")) == str(algo.get(sid_, {}).get("algoId"))
+    _check(checks, "the stop-loss is the very same one placed before the restart (same algoId)", same_id and bool(algo),
+           f"stop {algo.get(sid_, {}).get('algoId')}")
+    _check(checks, "the stop price is unchanged", float(algo.get(sid_, {}).get("triggerPrice", 0)) == float(leg0["sl_price"]), f"stop {leg0['sl_price']}")
     _check(checks, "no open (non-conditional) orders on the account", not view["open_orders"], f"{len(view['open_orders'])} open")
     # (3) the same signal presented again after the restart must not open a second position
     p = dict(leg0["book_pos"])
@@ -182,7 +179,7 @@ def recover_once(settings, rules, guard, now, transport=None, sleep=None) -> dic
     _check(checks, "recovery sent (or tried to send) NO order", not attempts, f"{len(attempts)} attempt(s): {attempts}")
     _check(checks, "order journal unchanged (no new or altered order records)", _journal_view(ex) == journal0, f"{len(ex.journal.records)} records")
     leg1 = ex.legs.get(DRILL_KEY) or {}
-    _check(checks, "position record unchanged (still OPEN, same size, both protections still NEW)",
+    _check(checks, "position record unchanged (still OPEN, same size, stop-loss still NEW)",
            leg1.get("state") == "OPEN" and leg1.get("qty") == leg0["qty"] and leg1.get("protect") == leg0["protect"], f"{leg1.get('state')} {leg1.get('protect')}")
     _check(checks, "the strategy Book is untouched (no position added or removed)", sorted(ex.book.positions) == book0 == [], f"book positions: {sorted(ex.book.positions)}")
     files_after = protected_files(settings.state_dir)
@@ -211,7 +208,7 @@ def close_phase(ex: DemoExecutor, now: pd.Timestamp, say=print) -> dict:
     if not out["had_leg"]:
         say("   no drill leg on file: nothing to close here (check `status` for what is on the exchange)")
         return out
-    say("closing: cancel stop and target, then market exit")
+    say("closing: cancel the stop, then market exit")
     ex.close_leg(dict(key=DRILL_KEY, reason="test"), now)
     out["closed"] = DRILL_KEY not in ex.legs
     out["trade"] = ex.trades[-1] if ex.trades else None

@@ -1,6 +1,6 @@
-"""Write one shareable SQLite file with all demo trades, orders and safety events. Read-only on state/: sends no orders.
+"""Write one shareable SQLite file with all demo trades, orders and safety events. Read-only on Version 2's state folder: sends no orders.
 
-    python scripts/export_trades_db.py                      # -> exports/trades.db
+    python scripts/export_trades_db.py                      # -> exports/trades_v2.db
     python scripts/export_trades_db.py path/to/copy.db
 """
 import json
@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src.live.executor import apply_corrections  # noqa: E402
+from src.live.settings import LiveSettings  # noqa: E402
 from src.live.tradedb import DB_FILE, TradeDB  # noqa: E402
 
 
@@ -35,5 +36,5 @@ def export(state: Path, out: Path) -> dict:
 
 
 if __name__ == "__main__":
-    target = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "exports" / "trades.db"
-    print(f"{target}: {export(ROOT / 'state', target)}")
+    target = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "exports" / "trades_v2.db"
+    print(f"{target}: {export(LiveSettings.from_env().state_dir, target)}")

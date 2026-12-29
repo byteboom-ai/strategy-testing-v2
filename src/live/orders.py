@@ -2,12 +2,13 @@
 
 What it can send (nothing else exists):
   POST   /fapi/v1/order       MARKET entry or exit, hedge-mode positionSide, our client-id format
-  POST   /fapi/v1/algoOrder   conditional STOP_MARKET / TAKE_PROFIT_MARKET protection for a leg (explicit quantity)
-  DELETE /fapi/v1/algoOrder   cancel one of OUR protective orders by its client id (S-/T- prefix)
+  POST   /fapi/v1/algoOrder   conditional STOP_MARKET protection for one trade (explicit quantity)
+  DELETE /fapi/v1/algoOrder   cancel one of OUR stop-losses by its client id (S- prefix)
   GET    order / algoOrder / userTrades   look up our own orders and fills
-It cannot: send limit orders, reduceOnly/closePosition, change leverage / margin / position mode, transfer funds, touch spot,
+  GET    income (funding payments only) / fundingRate   to share funding out over the trades
+It cannot: send limit or take-profit orders, reduceOnly/closePosition, change leverage / margin / position mode, transfer funds, touch spot,
 cancel other people's orders, or run unless execution is enabled AND armed (see executor.py). Same demo-host allow-list and
-BINANCE_TRADING_MODE=demo requirement as the read-only client.
+V2_BINANCE_TRADING_MODE=demo requirement as the read-only client.
 """
 from __future__ import annotations
 
@@ -26,9 +27,11 @@ from .settings import LiveSettings
 
 SYMBOLS = tuple(f"{b}USDT" for b in UNIVERSE)
 ORDER, ALGO, TRADES = "/fapi/v1/order", "/fapi/v1/algoOrder", "/fapi/v1/userTrades"
-# client ids: E=entry S=stop T=take-profit X=exit, optional retry/restore counter (up to 3 digits), strategy id, coin, L/S, yymmddHH
-CID = re.compile(r"^([ESTX])(\d{0,3})-(\d{1,2})-([A-Z0-9]{2,10})-([LS])-(\d{8})$")
-GET_PATHS = {**READ_ONLY_PATHS, ("futures", ORDER): True, ("futures", ALGO): True, ("futures", TRADES): True}
+INCOME, FUNDING_RATE = "/fapi/v1/income", "/fapi/v1/fundingRate"
+# client ids: E=entry S=stop X=exit, optional retry/restore counter (up to 3 digits), strategy id, coin, L/S, yymmddHH, V2
+CID = re.compile(r"^([ESX])(\d{0,3})-(\d{1,2})-([A-Z0-9]{2,10})-([LS])-(\d{8})-V2$")
+GET_PATHS = {**READ_ONLY_PATHS, ("futures", ORDER): True, ("futures", ALGO): True, ("futures", TRADES): True,
+             ("futures", INCOME): True, ("futures", FUNDING_RATE): False}
 
 
 class ExecutionDisabled(RuntimeError):
@@ -57,17 +60,24 @@ def _cid(v, prefixes):
 
 
 def validate_request(method: str, path: str, params: dict) -> str:
-    """Return the request kind ('entry','exit','stop','take_profit','cancel','query') or raise InvalidOrder."""
+    """Return the request kind ('entry','exit','stop','cancel','query') or raise InvalidOrder."""
     keys = set(params)
     if method == "GET":
         if path == ORDER and keys == {"symbol", "origClientOrderId"} and params["symbol"] in SYMBOLS:
             _cid(params["origClientOrderId"], "EX")
             return "query"
+        if path == ORDER and keys == {"symbol", "orderId"} and params["symbol"] in SYMBOLS:       # the real order behind a fired stop
+            _pos(params["orderId"], "orderId")
+            return "query"
         if path == ALGO and keys == {"clientAlgoId"}:
-            _cid(params["clientAlgoId"], "ST")
+            _cid(params["clientAlgoId"], "S")
             return "query"
         if path == TRADES and params.get("symbol") in SYMBOLS and keys in ({"symbol", "orderId"}, {"symbol", "orderId", "limit"}):
             _pos(params["orderId"], "orderId")
+            return "query"
+        if path == INCOME and keys == {"incomeType", "startTime", "endTime", "limit"} and params["incomeType"] == "FUNDING_FEE":
+            return "query"
+        if path == FUNDING_RATE and keys == {"symbol", "startTime", "endTime"} and params["symbol"] in SYMBOLS:
             return "query"
         raise InvalidOrder(f"GET {path} {sorted(keys)} is not an approved lookup")
     if method == "POST" and path == ORDER:
@@ -92,16 +102,16 @@ def validate_request(method: str, path: str, params: dict) -> str:
             raise InvalidOrder("only CONDITIONAL / MARK_PRICE protection on the ten approved symbols")
         if (params["side"], params["positionSide"]) not in (("SELL", "LONG"), ("BUY", "SHORT")):
             raise InvalidOrder("protection must be on the closing side of its position")
-        if params["type"] not in ("STOP_MARKET", "TAKE_PROFIT_MARKET"):
-            raise InvalidOrder("protection type must be STOP_MARKET or TAKE_PROFIT_MARKET")
-        _cid(params["clientAlgoId"], "S" if params["type"] == "STOP_MARKET" else "T")
+        if params["type"] != "STOP_MARKET":
+            raise InvalidOrder("protection type must be STOP_MARKET")
+        _cid(params["clientAlgoId"], "S")
         _pos(params["quantity"], "quantity")
         _pos(params["triggerPrice"], "triggerPrice")
-        return "stop" if params["type"] == "STOP_MARKET" else "take_profit"
+        return "stop"
     if method == "DELETE" and path == ALGO:
         if keys != {"symbol", "clientAlgoId"} or params["symbol"] not in SYMBOLS:
             raise InvalidOrder("cancel needs exactly symbol + clientAlgoId")
-        _cid(params["clientAlgoId"], "ST")                      # our own protective orders only
+        _cid(params["clientAlgoId"], "S")                       # our own stop-losses only
         return "cancel"
     raise InvalidOrder(f"{method} {path} is not an approved request")
 
@@ -111,8 +121,8 @@ class OrderClient(DemoClient):
 
     def __init__(self, settings: LiveSettings, gate, transport: httpx.BaseTransport | None = None, timeout: float = 8.0):
         if settings.execution_mode != "demo":
-            raise ExecutionDisabled("EXECUTION_MODE is not 'demo': order sending is disabled")
-        super().__init__(settings, transport=transport, timeout=timeout)    # also enforces BINANCE_TRADING_MODE=demo + demo hosts
+            raise ExecutionDisabled("V2_EXECUTION_MODE is not 'demo': order sending is disabled")
+        super().__init__(settings, transport=transport, timeout=timeout)    # also enforces V2_BINANCE_TRADING_MODE=demo + demo hosts
         self.gate = gate                                                    # gate(kind, params) raises ExecutionDisabled to refuse
 
     def request(self, method: str, path: str, params: dict):

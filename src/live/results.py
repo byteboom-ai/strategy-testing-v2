@@ -3,7 +3,7 @@ records, it never trades, never changes a strategy and never writes to the trade
 
 Live numbers come from the real demo fills (net of real fees) when demo execution is on, otherwise from the paper book (estimated
 costs). The first manual test trades (strategy 0 / reason "test") are not strategy trades and are left out. The backtest numbers are the
-strict 4-24h-rule run in results/trades_XX_4_24h_rule.csv.
+strict 4-24h-rule run in results/trades_XX_4_24h_rule.csv; that run still used the take-profit that Version 2 no longer has.
 """
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ import pandas as pd
 
 RESULTS_DIR = Path(__file__).resolve().parents[2] / "results"
 MIN_TRADES = 10            # below this many closed trades a strategy's result is shown but NOT judged
-EXIT_KEYS = ("sl", "tp", "signal", "time")
-EXIT_LABEL = {"sl": "stop-loss", "tp": "take-profit", "signal": "signal", "time": "24h limit", "other": "other"}
+EXIT_KEYS = ("sl", "signal", "time")
+EXIT_LABEL = {"sl": "stop-loss", "signal": "signal", "time": "24h limit", "other": "other"}
 SKIPPED = {5: "News trading: skipped (no suitable data source)"}
 
 
@@ -43,14 +43,15 @@ def normalize(t: dict) -> dict | None:
     if sid in (None, 0) or t.get("reason") == "test" or t.get("manual"):
         return None
     net, gross, fees = _num(t.get("net_pnl")), _num(t.get("gross_pnl")), _num(t.get("fees"))
+    funding = _num(t.get("funding")) or 0.0
     if fees is None and net is not None and gross is not None:
-        fees = gross - net
+        fees = gross - net + funding
     entry = _num(t.get("entry_price"))
     notional = _num(t.get("notional"))
     if notional is None and entry and _num(t.get("qty")):
         notional = entry * float(t["qty"])
     reason = str(t.get("reason") or "")
-    return dict(sid=sid, name=t.get("strategy") or t.get("name") or f"Strategy {sid}", net=net, gross=gross, fees=fees,
+    return dict(sid=sid, name=t.get("strategy") or t.get("name") or f"Strategy {sid}", net=net, gross=gross, fees=fees, funding=funding,
                 notional=notional, hold=_num(t.get("hold_hours")), reason=reason if reason in EXIT_KEYS else "other",
                 coin=t.get("coin"), side=t.get("side"))
 
@@ -122,6 +123,7 @@ def strategy_results(trades: list[dict], open_rows: list[dict], names: dict[int,
         net = sum(t["net"] for t in known)
         gross = sum(t["gross"] for t in known if t["gross"] is not None)
         fees = sum(t["fees"] for t in known if t["fees"] is not None)
+        funding = sum(t["funding"] for t in known)
         notional = sum(t["notional"] for t in known if t["notional"])
         holds = [t["hold"] for t in known if t["hold"] is not None]
         exits = {k: sum(1 for t in mine if t["reason"] == k) for k in EXIT_KEYS + ("other",)}
@@ -131,7 +133,7 @@ def strategy_results(trades: list[dict], open_rows: list[dict], names: dict[int,
         text, kind = _verdict(n, len(opens), net, ret)
         rows.append(dict(
             sid=sid, name=name, trades=n, unknown=len(mine) - n, wins=wins, losses=n - wins,
-            win_rate=round(100 * wins / n, 1) if n else None, gross=round(gross, 2), fees=round(fees, 2), net=round(net, 2),
+            win_rate=round(100 * wins / n, 1) if n else None, gross=round(gross, 2), fees=round(fees, 2), funding=round(funding, 2), net=round(net, 2),
             avg_net=round(net / n, 3) if n else None, return_pct=ret, avg_hold=round(sum(holds) / len(holds), 1) if holds else None,
             best=round(max(t["net"] for t in known), 2) if known else None, worst=round(min(t["net"] for t in known), 2) if known else None,
             exits=exits, open=len(opens), open_pnl=round(sum(r.get("pnl_usd") or 0.0 for r in opens), 2) if opens else 0.0,
@@ -141,14 +143,14 @@ def strategy_results(trades: list[dict], open_rows: list[dict], names: dict[int,
 
 def totals(rows: list[dict]) -> dict:
     n = sum(r["trades"] for r in rows)
-    return dict(trades=n, wins=sum(r["wins"] for r in rows), net=round(sum(r["net"] for r in rows), 2), fees=round(sum(r["fees"] for r in rows), 2),
+    return dict(trades=n, wins=sum(r["wins"] for r in rows), net=round(sum(r["net"] for r in rows), 2), fees=round(sum(r["fees"] for r in rows), 2), funding=round(sum(r["funding"] for r in rows), 2),
                 open=sum(r["open"] for r in rows), open_pnl=round(sum(r["open_pnl"] for r in rows), 2))
 
 
 # ------------------------------------------------------------------ export
-CSV_COLUMNS = ["strategy_id", "strategy", "closed_trades", "wins", "losses", "win_rate_pct", "gross_pnl_usd", "fees_usd", "net_pnl_usd",
+CSV_COLUMNS = ["strategy_id", "strategy", "closed_trades", "wins", "losses", "win_rate_pct", "gross_pnl_usd", "fees_usd", "funding_usd", "net_pnl_usd",
                "avg_net_per_trade_usd", "return_on_notional_pct", "avg_hold_hours", "best_trade_usd", "worst_trade_usd", "exits_stop_loss",
-               "exits_take_profit", "exits_signal", "exits_24h_limit", "open_trades", "open_pnl_usd", "verdict", "backtest_trades",
+               "exits_signal", "exits_24h_limit", "open_trades", "open_pnl_usd", "verdict", "backtest_trades",
                "backtest_win_rate_pct", "backtest_net_pnl_usd", "backtest_return_on_notional_pct", "backtest_avg_hold_hours"]
 
 
@@ -158,8 +160,8 @@ def to_csv(rows: list[dict]) -> str:
     w.writerow(CSV_COLUMNS)
     for r in rows:
         b = r.get("backtest") or {}
-        w.writerow([r["sid"], r["name"], r["trades"], r["wins"], r["losses"], r["win_rate"], r["gross"], r["fees"], r["net"], r["avg_net"],
-                    r["return_pct"], r["avg_hold"], r["best"], r["worst"], r["exits"]["sl"], r["exits"]["tp"], r["exits"]["signal"],
+        w.writerow([r["sid"], r["name"], r["trades"], r["wins"], r["losses"], r["win_rate"], r["gross"], r["fees"], r["funding"], r["net"], r["avg_net"],
+                    r["return_pct"], r["avg_hold"], r["best"], r["worst"], r["exits"]["sl"], r["exits"]["signal"],
                     r["exits"]["time"], r["open"], r["open_pnl"], r["verdict"], b.get("trades"), b.get("win_rate"), b.get("net"),
                     b.get("return_pct"), b.get("avg_hold")])
     return buf.getvalue()
@@ -168,13 +170,13 @@ def to_csv(rows: list[dict]) -> str:
 def to_text(rows: list[dict], source: str, generated: str) -> str:
     t = totals(rows)
     out = ["STRATEGY RESULTS (Binance DEMO account, virtual funds)", f"Source: {source}", f"Generated: {generated}", "",
-           f"All strategies: {t['trades']} closed trades, net {t['net']:+.2f} USDT after fees ({t['fees']:.2f} fees); "
+           f"All strategies: {t['trades']} closed trades, net {t['net']:+.2f} USDT after fees and funding ({t['fees']:.2f} fees, {t['funding']:+.2f} funding); "
            f"{t['open']} open trades, open P&L {t['open_pnl']:+.2f} USDT.", ""]
     for r in rows:
         b = r.get("backtest") or {}
         out.append(f"{r['sid']:>2}. {r['name']}")
         out.append(f"    Live: {r['trades']} closed trades, win rate {'-' if r['win_rate'] is None else str(r['win_rate']) + '%'}, "
-                   f"net {r['net']:+.2f} USDT (fees {r['fees']:.2f}), avg {'-' if r['avg_net'] is None else format(r['avg_net'], '+.3f')} per trade, "
+                   f"net {r['net']:+.2f} USDT (fees {r['fees']:.2f}, funding {r['funding']:+.2f}), avg {'-' if r['avg_net'] is None else format(r['avg_net'], '+.3f')} per trade, "
                    f"{r['open']} open. -> {r['verdict']}")
         ex = ", ".join(f"{EXIT_LABEL[k]} {r['exits'][k]}" for k in EXIT_KEYS if r["exits"][k])
         if ex:
@@ -188,6 +190,6 @@ def to_text(rows: list[dict], source: str, generated: str) -> str:
     for sid, text in SKIPPED.items():
         out.append(f"{sid:>2}. {text}")
     out += ["", f"A strategy is only judged after {MIN_TRADES} closed trades. Before that the numbers are shown, not interpreted.",
-            "Live and backtest differ in sizing and costs; compare win rate and the per-trade % of notional rather than dollars.",
+            "The backtest still used a take-profit, which Version 2 does not have. Live and backtest also differ in sizing and costs; compare win rate and the per-trade % of notional rather than dollars.",
             "Manual test trades are excluded."]
     return "\n".join(out) + "\n"

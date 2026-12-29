@@ -1,0 +1,49 @@
+# Version 2 settings that are not secret. Safe to commit.
+# Keys and on/off switches live in .env.v2 (git-ignored). A V2_... environment variable wins over this file.
+
+[dashboard]
+host = "127.0.0.1"
+port = 8766                     # Version 1 uses 8765; Version 2 refuses to use that one
+
+[bot]
+poll_seconds = 20
+reference_capital = 1000        # paper book only: capital per strategy
+enter_existing_signals = true   # paper book only
+daily_loss_limit = 0.02         # stop new entries after losing this share of the futures equity in one UTC day
+dryrun_assumed_equity = 5000
+
+[state]
+dir = "state_v2"                # relative to the project folder; Version 1 uses "state"
+
+# Phase 3: trade management. LOG ONLY - these numbers decide when a trigger is written to state_v2/triggers.jsonl.
+# Nothing here can move a stop, close a trade or send an order.
+[manage]
+enabled = true
+milestones = [0.01, 0.02, 0.03] # profit (price move in the trade's favour from the real fill price) recorded once each
+cooldown_minutes = 15           # at most one combined trigger per trade in this time; the rest is queued, never dropped
+pullback_atr = 1.0              # sharp pullback: back from the best price by this many ATR ...
+pullback_min = 0.005            # ... and by at least this share of the price
+pullback_without_atr = 0.01     # the pullback that counts while the hourly indicators are not available
+adverse_atr = 1.0               # sharp adverse move: one completed 1h candle against the trade by this many ATR
+stop_distance_left = 0.25       # ... or the distance to the stop shrinks to this share of what it was at entry
+atr_spike = 1.8                 # unusual volatility: ATR(14) this many times its average ...
+atr_average_candles = 50        # ... over this many earlier 1h candles
+momentum_needed = 2             # of 4 directional conditions (RSI, MACD, ROC, EMA) turning against the trade on one candle
+minute_candles = true           # read demo 1-minute candles to catch moves between two 20-second checks (labelled "possible")
+minute_timeout_seconds = 5
+recent_candles = 24             # 1h candles included in the picture of a trigger
+
+# Phase 4: a MOCK advisor answers each trigger; Python checks the answer. RECORDS ONLY - an accepted decision is written to
+# state_v2/decisions.jsonl as "would do". It never moves a stop, closes a trade or sends an order. No real AI call exists yet.
+[ai]
+mode = "mock"                   # "off" or "mock". Anything else stops the start: real AI calls are not enabled in this version
+daily_budget_usd = 2.0          # no call once today's recorded cost would pass this
+timeout_seconds = 20            # a slower answer is thrown away and counts as a technical failure
+max_answer_age_seconds = 60     # an older answer is rejected
+min_stop_gap = 0.002            # a proposed stop must stay this share of the price away from the current demo price.
+                                # A first value for testing, NOT a distance that is safe in every market.
+max_reason_chars = 300
+mock_cost_per_call = 0.0        # pretend cost per mock call, to test the budget
+mock_stop_m1 = 0.0              # mock rule at +1%: stop at the entry price (a simplification: real breakeven must include fees and costs)
+mock_stop_m2 = 0.01             # mock rule at +2%: stop at entry +1%
+mock_stop_m3 = 0.02             # mock rule at +3%: stop at entry +2%

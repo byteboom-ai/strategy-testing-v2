@@ -1,14 +1,18 @@
-# On the VPS:  docker compose up -d --build        (needs .env, deploy/caddy.env and the state/ folder)
+# Version 2. On the VPS, in its OWN folder (not Version 1's):  docker compose up -d --build      (needs .env.v2 and the state_v2/ folder)
+name: strategy-bot-v2                # keeps containers, network and volumes apart from Version 1's
+
 services:
   bot:
     build: {context: ., target: app}
-    env_file: .env
-    environment: {LIVE_HOST: 0.0.0.0, LIVE_PORT: "8765"}
-    volumes: ["./state:/app/state"]
+    env_file: .env.v2
+    environment: {V2_HOST: 0.0.0.0, V2_PORT: "8766"}
+    ports: ["127.0.0.1:8766:8766"]   # reachable only from the VPS itself (use an SSH tunnel)
+    volumes: ["./state_v2:/app/state_v2"]
     restart: unless-stopped          # only ONE bot may run per Binance Demo account
     stop_grace_period: 30s
 
-  web:                               # the only public part: password + HTTPS in front of the dashboard
+  web:                               # optional public part: docker compose --profile web up -d. Takes ports 80/443, so not on Version 1's VPS as it is
+    profiles: [web]
     image: caddy:2-alpine
     env_file: deploy/caddy.env
     ports: ["80:80", "443:443"]

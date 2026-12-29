@@ -22,6 +22,7 @@ def load(monkeypatch, written):
 
     monkeypatch.setattr(m, "DemoClient", FakeClient)
     monkeypatch.setattr(m, "write_arm", lambda d, a: written.append(a))
+    monkeypatch.setattr(m, "initialized", lambda d: True)
     return m
 
 
@@ -52,3 +53,10 @@ def test_without_yes_nothing_happens_even_with_the_option(monkeypatch):
     w = []
     m = load(monkeypatch, w)
     assert m.main(["arm", "--symbols", "BTCUSDT", "--capital-per-strategy", "250"]) == 1 and w == []
+
+
+def test_arming_is_refused_until_the_first_start_check_has_passed(monkeypatch, capsys):
+    w = []
+    m = load(monkeypatch, w)
+    monkeypatch.setattr(m, "initialized", lambda d: False)
+    assert run(m) == 1 and not w and "first-start check" in capsys.readouterr().out

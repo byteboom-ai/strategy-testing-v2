@@ -1,8 +1,8 @@
 """Step 2 dry run on REAL data: what would the demo execution send right now? NOTHING is sent to Binance.
 
 Uses real prices/signals (public data), the real demo exchange rules and the real (empty) demo futures balance (read-only),
-and the planned 5,000 USDT equity for sizing. Writes only to state/demo_dryrun/whatif/ (the paper state is never touched).
-Needs BINANCE_TRADING_MODE=demo.
+and the planned 5,000 USDT equity for sizing. Writes only to state_v2/demo_dryrun/whatif/ (the paper state is never touched).
+Needs V2_BINANCE_TRADING_MODE=demo.
 """
 import dataclasses
 import logging
@@ -19,6 +19,7 @@ from src.live.book import Signal  # noqa: E402
 from src.live.demo import DemoClient  # noqa: E402
 from src.live.execution import DryRunExecutor, SymbolRules  # noqa: E402
 from src.live.monitor import Monitor  # noqa: E402
+from src.live.instance import NotOurState, claim_state_dir  # noqa: E402
 from src.live.settings import LiveSettings, setup_logging  # noqa: E402
 
 H = pd.Timedelta(hours=1)
@@ -27,6 +28,11 @@ H = pd.Timedelta(hours=1)
 def main() -> None:
     setup_logging(logging.WARNING)
     s0 = LiveSettings.from_env()
+    try:
+        claim_state_dir(s0.state_dir)
+    except NotOurState as e:
+        print("STOPPED:", e)
+        return
     folder = s0.state_dir / "demo_dryrun" / "whatif"
     shutil.rmtree(folder, ignore_errors=True)               # scratch folder of this report only
     folder.mkdir(parents=True)
@@ -56,7 +62,7 @@ def main() -> None:
                   f"qty {q.get('quantity', '-')}  ~{r.get('notional', 0):.2f} USDT  margin needed {c.get('margin_needed', '-')}")
             if r["reason"]:
                 print("       note:", r["reason"])
-        elif r["kind"] in ("stop_loss", "take_profit"):
+        elif r["kind"] == "stop_loss":
             print(f"        {r['kind']:11s} {q['type']} trigger {q['triggerPrice']} qty {q['quantity']} ({q['side']} {q['positionSide']})")
         else:
             print(f"  [{r['status']}] {r['strategy']}: {r['reason']}")
@@ -77,7 +83,7 @@ def main() -> None:
     print(f"  re-adding an existing client id {first}: accepted={d.journal.add(dict(client_id=first, kind='entry'))} "
           f"(refusals so far: {d.journal.duplicates_refused})")
 
-    print("\n== 3. 4h minimum / SL-TP immediately / 24h maximum (simulated clock on the what-if book) ==")
+    print("\n== 3. 4h minimum / stop-loss immediately / 24h maximum (simulated clock on the what-if book) ==")
     pos = [p for p in d.book.positions.values() if not p.get("carry")]
     if len(pos) < 3:
         print("  fewer than 3 open what-if positions right now; the unit tests cover these rules (tests/test_live_execution.py)")

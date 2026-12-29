@@ -1,13 +1,13 @@
-"""The first real Binance DEMO trade: one minimum-size BTC long with SL/TP, then closed. NEVER run without approval.
+"""The first real Binance DEMO trade: one minimum-size BTC long with its stop-loss, then closed. NEVER run without approval.
 
-    python scripts/first_test_trade.py                          # plan only: shows size, stop and target, sends NOTHING
+    python scripts/first_test_trade.py                          # plan only: shows size and stop, sends NOTHING
     python scripts/first_test_trade.py --yes-place-demo-order   # places the demo order (virtual funds), holds 5 minutes, then closes
     python scripts/first_test_trade.py --yes-place-demo-order --hold-minutes 3    # hold 0.5-10 minutes (hard cap 10)
 
 A separate script on purpose: it reuses the same executor as the strategies (nothing in the strategy engine or the Book is
-changed or used) with a fixed 1.5% stop / 3% target. The 4-24h holding rule does not apply to this operational test.
+changed or used) with a fixed 1.5% stop. The 4-24h holding rule does not apply to this operational test.
 
-Needs: BINANCE_TRADING_MODE=demo, EXECUTION_MODE=demo, armed for BTCUSDT (scripts/arm_execution.py), funded futures wallet,
+Needs: V2_BINANCE_TRADING_MODE=demo, V2_EXECUTION_MODE=demo, armed for BTCUSDT (scripts/arm_execution.py), funded futures wallet,
 and the dashboard STOPPED (two programs must not write the same execution records).
 """
 import socket
@@ -23,11 +23,15 @@ from src.live.demo import DemoClient  # noqa: E402
 from src.live.execution import SymbolRules  # noqa: E402
 from src.live.executor import maybe_build_executor  # noqa: E402
 from src.live.safety import SafetyGuard  # noqa: E402
+from src.live.instance import initialized  # noqa: E402
 from src.live.settings import LiveSettings  # noqa: E402
 
 
 def main(argv) -> int:
     s = LiveSettings.from_env()
+    if not initialized(s.state_dir):
+        print("Version 2's first-start account check has not passed yet. Start it once with its demo keys: python scripts/run_live.py")
+        return 1
     place = "--yes-place-demo-order" in argv
     hold = first_trade.DEFAULT_HOLD_SECONDS
     if "--hold-minutes" in argv:
@@ -45,14 +49,14 @@ def main(argv) -> int:
     guard = SafetyGuard(s.state_dir, loss_limit=s.loss_limit)
     ex = maybe_build_executor(s, rules, guard)
     if ex is None:
-        print("Execution is disabled: set EXECUTION_MODE=demo and arm it first (python scripts/arm_execution.py arm --symbols BTCUSDT --yes).")
+        print("Execution is disabled: set V2_EXECUTION_MODE=demo and arm it first (python scripts/arm_execution.py arm --symbols BTCUSDT --yes).")
         return 1
     try:
         pl = first_trade.plan(ex, price)
     except RuntimeError as e:
         print("Cannot plan:", e)
         return 1
-    print("PLAN:", pl, f"| hold {hold / 60:.1f} min, then cancel SL/TP and close")
+    print("PLAN:", pl, f"| hold {hold / 60:.1f} min, then cancel the stop and close")
     if not place:
         print("Plan only. Nothing was sent. Re-run with --yes-place-demo-order to place this demo trade.")
         return 0

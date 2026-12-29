@@ -10,11 +10,11 @@ jobs:
       - run: docker build --target test .
       - run: docker build --target app .
 
-  deploy:                      # only for main, and only after you set the repository variable DEPLOY_ENABLED=true
+  deploy:                      # only for main, and only after you set the repository variable V2_DEPLOY_ENABLED=true
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.V2_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
-    concurrency: production
+    concurrency: production-v2
     steps:
       - name: Update the VPS
         env:
@@ -25,4 +25,4 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/id && chmod 600 ~/.ssh/id
           printf '%s\n' "$HOSTS" > ~/.ssh/known_hosts
-          ssh -i ~/.ssh/id "$TARGET" 'cd ~/bot && git pull --ff-only && docker compose up -d --build'
+          ssh -i ~/.ssh/id "$TARGET" 'cd ~/bot-v2 && git pull --ff-only && docker compose up -d --build'

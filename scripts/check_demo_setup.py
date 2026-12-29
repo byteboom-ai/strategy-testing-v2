@@ -1,7 +1,7 @@
 """Step 1 of demo execution: READ-ONLY setup checks on the Binance DEMO futures account.
 
 Reads (GET only): position mode, multi-assets mode, leverage / margin type, fee rates, symbol trading rules, open orders,
-open conditional (SL/TP) orders, positions, balances. Changes nothing, places nothing. Needs BINANCE_TRADING_MODE=demo.
+open conditional (stop-loss) orders, positions, balances. Changes nothing, places nothing. Needs V2_BINANCE_TRADING_MODE=demo.
 """
 import logging
 import sys
@@ -68,7 +68,7 @@ def main() -> None:
         print(f"  open regular orders: {len(oo)}")
     ao = attempt("algo orders", lambda: c._signed("futures", "/fapi/v1/openAlgoOrders"))
     if ao is not None:
-        print(f"  conditional (algo, SL/TP) order service: available; open conditional orders: {len(ao)}")
+        print(f"  conditional (algo, stop-loss) order service: available; open conditional orders: {len(ao)}")
 
     pr = attempt("positions", lambda: c._signed("futures", "/fapi/v3/positionRisk"))
     if pr is not None:

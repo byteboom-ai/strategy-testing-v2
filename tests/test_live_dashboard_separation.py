@@ -43,18 +43,18 @@ def row(snap, n):
 
 
 # ------------------------------------------------------------------ real order check
-def test_real_view_shows_order_id_qty_price_stop_target_and_the_account_position(tmp_path):
+def test_real_view_shows_order_id_qty_price_stop_and_the_account_position(tmp_path):
     ex, fx, g = open_trade(tmp_path)
     snap = monitor(tmp_path, ex, g, fx).build_snapshot()
     p = snap["real"]["positions"][0]
     assert p["coin"] == "BTC" and p["qty"] == ex.legs["1:BTC"]["qty"] and p["entry_price"] > 0 and p["entry_order_id"]
-    assert p["entry_status"] == "FILLED" and p["stop_status"] == "ACK" and p["target_status"] == "ACK"
-    assert p["stop_algo_id"] and p["target_algo_id"] and p["stop_price"] < p["entry_price"] < p["target_price"]
-    assert p["exchange_qty"] == float(ex.legs["1:BTC"]["qty"]) and p["stop_on_exchange"] and p["target_on_exchange"] and p["confirmed"] is True
+    assert p["entry_status"] == "FILLED" and p["stop_status"] == "ACK"
+    assert p["stop_algo_id"] and p["stop_price"] < p["entry_price"] and not [k for k in p if "target" in k]
+    assert p["exchange_qty"] == float(ex.legs["1:BTC"]["qty"]) and p["open_qty"] == p["qty"] and p["stop_on_exchange"] and p["confirmed"] is True
     assert snap["real"]["exchange"]["positions"] == [dict(symbol="BTCUSDT", side="LONG", qty=float(ex.legs["1:BTC"]["qty"]))]
-    assert len(snap["real"]["exchange"]["conditional"]) == 2
+    assert len(snap["real"]["exchange"]["conditional"]) == 1
     kinds = [o["kind"] for o in snap["real"]["orders"]]
-    assert {"entry", "stop_loss", "take_profit"} <= set(kinds) and snap["real"]["orders"][-1]["kind"] == "entry"       # newest first = journal order reversed
+    assert set(kinds) == {"entry", "stop_loss"} and snap["real"]["orders"][-1]["kind"] == "entry"       # newest first = journal order reversed
 
 
 def test_real_view_says_not_confirmed_when_binance_does_not_show_the_stop(tmp_path):
@@ -62,7 +62,7 @@ def test_real_view_says_not_confirmed_when_binance_does_not_show_the_stop(tmp_pa
     sl = ex.legs["1:BTC"]["ids"]["S"]
     fx.algos[sl]["algoStatus"] = "CANCELED"                                   # Binance no longer lists the stop
     p = monitor(tmp_path, ex, g, fx).build_snapshot()["real"]["positions"][0]
-    assert p["stop_on_exchange"] is False and p["target_on_exchange"] is True and p["confirmed"] is False
+    assert p["stop_on_exchange"] is False and p["confirmed"] is False
 
 
 def test_real_view_says_unknown_when_the_exchange_read_failed(tmp_path):

@@ -111,11 +111,11 @@ def test_trading_mode_other_than_demo_is_rejected(mode):
 def test_mode_is_read_from_binance_trading_mode_env(monkeypatch):
     from src.live import settings as st
     monkeypatch.setattr(st, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.delenv("BINANCE_TRADING_MODE", raising=False)
+    monkeypatch.delenv("V2_BINANCE_TRADING_MODE", raising=False)
     assert st.LiveSettings.from_env().binance_trading_mode == ""
-    monkeypatch.setenv("BINANCE_TRADING_MODE", " DEMO ")
+    monkeypatch.setenv("V2_BINANCE_TRADING_MODE", " DEMO ")
     assert st.LiveSettings.from_env().binance_trading_mode == "demo"
-    monkeypatch.setenv("BINANCE_TRADING_MODE", "live")
+    monkeypatch.setenv("V2_BINANCE_TRADING_MODE", "live")
     assert st.LiveSettings.from_env().binance_trading_mode == "live"       # kept as given so it can be rejected
 
 
@@ -272,8 +272,8 @@ def test_no_keys_means_not_configured_and_no_requests():
 
 # ------------------------------------------------------------------ secrets never leak
 def test_secrets_not_in_state_snapshot_or_logs(monkeypatch, caplog):
-    monkeypatch.setenv("BINANCE_DEMO_API_KEY", KEY)
-    monkeypatch.setenv("BINANCE_DEMO_API_SECRET", SECRET)
+    monkeypatch.setenv("V2_BINANCE_DEMO_API_KEY", KEY)
+    monkeypatch.setenv("V2_BINANCE_DEMO_API_SECRET", SECRET)
     echo = {"code": -1100, "msg": f"bad characters in {KEY} / {SECRET}"}
     with caplog.at_level(logging.DEBUG):
         for f in (Fake(), Fake(spot=(400, echo), fut=(400, echo))):

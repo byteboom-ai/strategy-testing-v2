@@ -1,4 +1,4 @@
-"""Dry-run demo execution: orders are built and journaled, NEVER sent. Sizing, symbol limits, SL/TP, duplicates, 4-24h rules."""
+"""Dry-run demo execution: orders are built and journaled, NEVER sent. Sizing, symbol limits, stop-loss, duplicates, 4-24h rules."""
 import json
 import re
 from decimal import Decimal
@@ -8,7 +8,8 @@ import pytest
 
 from src.config import ExecConfig
 from src.live import execution as ex
-from src.live.book import Book, Signal
+from src.live.book import Book
+from tests.helpers import proven
 
 T0 = pd.Timestamp("2026-12-21 10:20", tz="UTC")
 H = pd.Timedelta(hours=1)
@@ -20,7 +21,7 @@ RULES = {
 
 
 def sig(weights, atr, sid=1, name="Trend following", fresh=True, carry=False, t=T0):
-    return Signal(sid, name, "1d", t - pd.Timedelta(days=1), weights, atr, fresh=fresh, carry=carry)
+    return proven(sid, name, "1d", weights, atr, t - pd.Timedelta(days=1), fresh=fresh, carry=carry)
 
 
 def make(tmp_path, equity=5000.0, avail=0.0, marks=None, name="dry"):
@@ -97,39 +98,36 @@ def test_balance_check_uses_the_real_wallet_and_the_assumed_equity_separately(tm
 def test_client_ids_are_deterministic_short_and_valid(tmp_path):
     ids = ex.client_ids("10:AVAX:-1:2026-12-21T10:00:00+00:00")
     assert ids == ex.client_ids("10:AVAX:-1:2026-12-21T10:00:00+00:00")
-    assert len(set(ids.values())) == 4
+    assert set(ids) == {"E", "S", "X"} and len(set(ids.values())) == 3
     for v in ids.values():
         assert len(v) <= 36 and re.fullmatch(r"[A-Za-z0-9_.\-:/]{1,36}", v)
     assert ids["E"].startswith("E-10-AVAX-S-")
 
 
-# ------------------------------------------------------------------ order shapes, SL/TP
-def test_long_entry_with_sl_and_tp_built_at_once_in_hedge_mode(tmp_path):
+# ------------------------------------------------------------------ order shapes, stop-loss
+def test_long_entry_with_its_stop_built_at_once_in_hedge_mode(tmp_path):
     d = make(tmp_path)
     step(d, T0, sig({"BTC": 1.0}, {"BTC": 500.0}), 45000.0)
-    e, sl, tp = recs(d, "entry")[0], recs(d, "stop_loss")[0], recs(d, "take_profit")[0]
+    e, sl = recs(d, "entry")[0], recs(d, "stop_loss")[0]
+    assert len(recs(d)) == 2                                                  # an entry and its stop: no take-profit
     assert e["request"] | {"newClientOrderId": 0} == {"symbol": "BTCUSDT", "side": "BUY", "positionSide": "LONG", "type": "MARKET",
                                                      "quantity": "0.0123", "newOrderRespType": "RESULT", "newClientOrderId": 0}
     assert sl["request"]["type"] == "STOP_MARKET" and Decimal(sl["request"]["triggerPrice"]) == Decimal("44250.0")    # 45000 - 1.5*500
-    assert tp["request"]["type"] == "TAKE_PROFIT_MARKET" and Decimal(tp["request"]["triggerPrice"]) == Decimal("46500.0")  # 45000 + 3*500
-    for r in (sl, tp):
-        q = r["request"]
-        assert q["side"] == "SELL" and q["positionSide"] == "LONG" and q["quantity"] == "0.0123" and q["algoType"] == "CONDITIONAL"
-        assert q["workingType"] == "MARK_PRICE" and "reduceOnly" not in q      # not allowed in hedge mode
-    assert e["time"] == sl["time"] == tp["time"]                              # protection is created with the entry
-    assert all(r["status"] == "DRY_NOT_SENT" for r in (e, sl, tp))
+    q = sl["request"]
+    assert q["side"] == "SELL" and q["positionSide"] == "LONG" and q["quantity"] == "0.0123" and q["algoType"] == "CONDITIONAL"
+    assert q["workingType"] == "MARK_PRICE" and "reduceOnly" not in q          # not allowed in hedge mode
+    assert e["time"] == sl["time"]                                            # protection is created with the entry
+    assert all(r["status"] == "DRY_NOT_SENT" for r in (e, sl))
 
 
 def test_short_entry_mirrors_and_prices_are_on_the_tick(tmp_path):
     d = make(tmp_path)
     step(d, T0, sig({"ADA": -1.0}, {"ADA": 0.0123}), 0.12345)
-    e, sl, tp = recs(d, "entry")[0], recs(d, "stop_loss")[0], recs(d, "take_profit")[0]
+    e, sl = recs(d, "entry")[0], recs(d, "stop_loss")[0]
     assert e["request"]["side"] == "SELL" and e["request"]["positionSide"] == "SHORT"
     assert sl["request"]["side"] == "BUY" and sl["request"]["positionSide"] == "SHORT"
-    slp, tpp = Decimal(sl["request"]["triggerPrice"]), Decimal(tp["request"]["triggerPrice"])
-    assert tpp < Decimal("0.12345") < slp
-    for v in (slp, tpp):
-        assert v % RULES["ADAUSDT"].tick == 0
+    slp = Decimal(sl["request"]["triggerPrice"])
+    assert Decimal("0.12345") < slp and slp % RULES["ADAUSDT"].tick == 0
     assert Decimal(e["request"]["quantity"]) % 1 == 0
 
 
@@ -146,7 +144,7 @@ def test_repeated_polls_journal_the_entry_once(tmp_path):
     s = sig({"BTC": 1.0}, {"BTC": 500.0})
     for i in range(6):
         step(d, T0 + pd.Timedelta(minutes=i), s, 45000.0)
-    assert len(recs(d, "entry")) == 1 and len(recs(d, "stop_loss")) == 1 and len(recs(d, "take_profit")) == 1
+    assert len(recs(d, "entry")) == 1 and len(recs(d, "stop_loss")) == 1 and not recs(d, "take_profit")
 
 
 def test_restart_does_not_duplicate_and_still_journals_the_exit(tmp_path):
@@ -158,13 +156,13 @@ def test_restart_does_not_duplicate_and_still_journals_the_exit(tmp_path):
     step(d2, T0 + pd.Timedelta(minutes=1), s, 45000.0)
     assert len(d2.journal.records) == n
     step(d2, T0 + 5 * H, sig({"BTC": 0.0}, {"BTC": 500.0}), 45000.0)       # exit signal after 5h, after the restart
-    assert [r["kind"] for r in d2.journal.records[n:]] == ["cancel_protective", "cancel_protective", "exit"]
+    assert [r["kind"] for r in d2.journal.records[n:]] == ["cancel_protective", "exit"]
 
 
 def test_the_journal_refuses_a_client_id_it_has_seen(tmp_path):
     j = ex.Journal(tmp_path / "j.json")
-    assert j.add(dict(client_id="E-1-BTC-L-26122110", kind="entry")) is True
-    assert j.add(dict(client_id="E-1-BTC-L-26122110", kind="entry")) is False
+    assert j.add(dict(client_id="E-1-BTC-L-26122110-V2", kind="entry")) is True
+    assert j.add(dict(client_id="E-1-BTC-L-26122110-V2", kind="entry")) is False
     assert ex.Journal(tmp_path / "j.json").duplicates_refused == 1 and len(ex.Journal(tmp_path / "j.json").records) == 1
 
 
@@ -179,7 +177,7 @@ def test_same_signal_after_an_exit_in_the_same_hour_does_not_reenter(tmp_path):
     assert len(recs(d, "entry")) == 2 and recs(d, "entry")[0]["client_id"] != recs(d, "entry")[1]["client_id"]
 
 
-# ------------------------------------------------------------------ 4h minimum / 24h maximum / SL-TP immediately
+# ------------------------------------------------------------------ 4h minimum / 24h maximum / stop-loss immediately
 def test_signal_exit_is_refused_before_4h_and_allowed_at_4h(tmp_path):
     d = make(tmp_path)
     step(d, T0, sig({"BTC": 1.0}, {"BTC": 500.0}), 45000.0)
@@ -190,24 +188,26 @@ def test_signal_exit_is_refused_before_4h_and_allowed_at_4h(tmp_path):
     x = recs(d, "exit")[0]
     assert x["request"]["type"] == "MARKET" and x["request"]["side"] == "SELL" and x["request"]["positionSide"] == "LONG"
     assert x["request"]["quantity"] == "0.0123" and x["held_hours"] == pytest.approx(4.0) and "signal" in x["reason"]
-    assert len(recs(d, "cancel_protective")) == 2 and not d.book.positions
+    assert len(recs(d, "cancel_protective")) == 1 and not d.book.positions
 
 
-def test_stop_loss_and_take_profit_work_immediately_and_cancel_the_sibling(tmp_path):
-    for price, sibling in ((44000.0, "T-"), (47000.0, "S-")):
-        d = make(tmp_path / str(int(price)))
-        step(d, T0, sig({"BTC": 1.0}, {"BTC": 500.0}), 45000.0)
-        step(d, T0 + pd.Timedelta(minutes=2), sig({"BTC": 1.0}, {"BTC": 500.0}), price)          # 2 minutes in, far below the 4h lock
-        c = recs(d, "cancel_sibling")
-        assert len(c) == 1 and c[0]["request"]["origClientAlgoId"].startswith(sibling) and not recs(d, "exit")
-        assert c[0]["held_hours"] < 0.1 and not d.book.positions
+def test_the_stop_loss_works_immediately_and_needs_no_further_order(tmp_path):
+    d = make(tmp_path / "loss")
+    step(d, T0, sig({"BTC": 1.0}, {"BTC": 500.0}), 45000.0)
+    step(d, T0 + pd.Timedelta(minutes=2), sig({"BTC": 1.0}, {"BTC": 500.0}), 44000.0)            # 2 minutes in, far below the 4h lock
+    assert not d.book.positions and d.book.closed[-1]["reason"] == "sl"
+    assert [r["kind"] for r in recs(d)] == ["entry", "stop_loss"]                                  # the stop itself closed it: nothing to cancel or sell
+    g = make(tmp_path / "gain")
+    step(g, T0, sig({"BTC": 1.0}, {"BTC": 500.0}), 45000.0)
+    step(g, T0 + pd.Timedelta(minutes=2), sig({"BTC": 1.0}, {"BTC": 500.0}), 47000.0)            # Version 1 took its profit at 46,500
+    assert len(g.book.positions) == 1 and len(recs(g)) == 2
 
 
-def test_short_stop_and_target_directions(tmp_path):
+def test_short_stop_direction(tmp_path):
     d = make(tmp_path)
     step(d, T0, sig({"ADA": -1.0}, {"ADA": 0.0123}), 0.12345)
     step(d, T0 + pd.Timedelta(minutes=1), sig({"ADA": -1.0}, {"ADA": 0.0123}), 0.2)                  # price up -> stop of a short
-    assert "stop-loss" in recs(d, "cancel_sibling")[0]["reason"]
+    assert not d.book.positions and d.book.closed[-1]["reason"] == "sl"
 
 
 def test_open_trade_is_force_closed_at_24h_without_any_signal(tmp_path):
@@ -272,9 +272,9 @@ def test_execution_mode_setting_has_no_real_money_value(monkeypatch):
     from src.live import settings as st
     monkeypatch.setattr(st, "load_dotenv", lambda *a, **k: None)
     for v, want in (("dryrun", "dryrun"), ("DRYRUN", "dryrun"), ("off", "off"), ("", "off"), ("live", "off"), ("real", "off"), ("production", "off"), ("demo", "demo")):
-        monkeypatch.setenv("EXECUTION_MODE", v)
+        monkeypatch.setenv("V2_EXECUTION_MODE", v)
         assert st.LiveSettings.from_env().execution_mode == want
-    monkeypatch.delenv("EXECUTION_MODE")
+    monkeypatch.delenv("V2_EXECUTION_MODE")
     assert st.LiveSettings.from_env().execution_mode == "off"
 
 
@@ -285,5 +285,5 @@ def test_dashboard_snapshot_reports_dry_run_status(tmp_path):
     step(d, T0, sig({"BTC": 1.0}, {"BTC": 500.0}), 45000.0)
     s = settings(state_dir=tmp_path / "paper")
     snap = Monitor(s, feed=_NoFeed(), dryrun=d).build_snapshot()
-    assert snap["execution"]["mode"] == "dryrun" and snap["execution"]["sent"] == 0 and snap["execution"]["journaled"] == 3
+    assert snap["execution"]["mode"] == "dryrun" and snap["execution"]["sent"] == 0 and snap["execution"]["journaled"] == 2
     assert Monitor(s, feed=_NoFeed()).build_snapshot()["execution"] == {"mode": "off"}

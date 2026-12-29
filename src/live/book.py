@@ -1,17 +1,18 @@
-"""Paper positions that follow the same rules as the backtest. No exchange, no orders.
+"""Paper positions and the trading rules. No exchange, no orders.
 
-Rules (identical to the backtest):
+Rules (entries, stop-loss and holding times as in the backtest; Version 2 has NO take-profit, the saved backtest still had one):
   * entry at the first opportunity after a signal candle has closed, at the current price;
-  * stop-loss (1.5 x ATR) and take-profit (3 x ATR) are active from the moment of entry; stop-loss wins a tie;
-  * a signal exit is only allowed once 4h have passed and only if the exit signal still exists at that moment;
+  * the stop-loss (1.5 x ATR) is active from the moment of entry, and only prices from after the entry fill can trigger it;
+  * a signal exit is only allowed once 4h have passed, and only when a NEWER valid completed signal candle really switched the signal off
+    (missing, old or damaged data is never read as "signal off", see _signal_off);
   * whatever is still open after 24h is closed;
-  * after a time / SL / TP exit the same signal may open a new trade from the NEXT hour on.
+  * after a time / stop-loss exit the same signal may open a new trade from the NEXT hour on.
 
 Safety:
   * at most ONE position per (strategy, coin);
   * at most ONE entry per (strategy, coin, direction, hour): the entry key is remembered, also across restarts, so a
     repeated poll, a double signal or a restart can never open the same trade twice;
-  * state is written atomically after every change and reloaded on start; SL/TP/time are re-checked against the
+  * state is written atomically after every change and reloaded on start; stop-loss and time are re-checked against the
     candles that closed while the app was off.
 """
 from __future__ import annotations
@@ -27,6 +28,7 @@ import pandas as pd
 
 from ..config import ExecConfig
 from .fsutil import replace_with_retry
+from .signals import direction
 
 log = logging.getLogger("live.book")
 MAX_KEYS = 3000
@@ -53,6 +55,9 @@ class Signal:
     fresh: bool = True                        # False when the data is not up to date: no new entries
     carry: bool = False                       # funding carry: two legs, no single price to track
     error: str = ""
+    exit_ok: bool = False                     # True only when this candle and all data behind it were checked and are current
+    exit_block: str = "not checked"           # why exit_ok is False (shown on the dashboard)
+    table: object = None                      # the strategy's own answers per candle and coin, with gaps left as gaps (NaN)
 
 
 class Book:
@@ -172,10 +177,17 @@ class Book:
         """One evaluation. Safe to call as often as you like: everything is idempotent."""
         if self.started_at is None:
             self.started_at = _iso(now)
-        changed = False
+        changed, seen = False, set()
         for sg in signals:
             for coin, w in sg.weights.items():
+                seen.add(f"{sg.sid}:{coin}")
                 changed |= self._step_leg(now, sg, coin, w, prices.get(coin), candles_1h.get(coin), prices_ok)
+        for key in [k for k in self.positions if k not in seen]:            # no signal at all for this trade: its stop-loss and the 24h limit still count
+            pos = self.positions[key]
+            reason, px = self._exit_reason(pos, now, False, prices.get(pos["coin"]), candles_1h.get(pos["coin"]), prices_ok)
+            if reason:
+                self._close(key, now, px, reason)
+                changed = True
         if changed:
             self.save()
 
@@ -186,7 +198,7 @@ class Book:
         changed = False
         exited_by_signal = False
         if pos is not None:
-            reason, px = self._exit_reason(pos, now, d, price, c1h, prices_ok)
+            reason, px = self._exit_reason(pos, now, self._signal_off(pos, sg, coin), price, c1h, prices_ok)
             if reason:
                 self._close(key, now, px, reason)
                 exited_by_signal = reason == "signal"
@@ -207,7 +219,7 @@ class Book:
         if not sg.carry:
             if a is None or not np.isfinite(a) or a <= 0:
                 return changed
-            sl_d, tp_d = self.cfg.sl_atr * a, self.cfg.tp_atr * a
+            sl_d = self.cfg.sl_atr * a
         gross = sum(abs(x) for x in sg.weights.values())
         scale = min(1.0, self.cfg.max_gross / gross) if gross > 0 else 1.0
         notional = self.capital * abs(w) * scale * self.cfg.leverage
@@ -215,8 +227,7 @@ class Book:
             return changed
         p = dict(key=key, sid=sg.sid, name=sg.name, coin=coin, dir=d, side="carry" if sg.carry else ("long" if d > 0 else "short"),
                  entry_time=_iso(now), entry_price=float(price), notional=round(notional, 4), signal_time=_iso(sg.signal_time),
-                 sl=None if sg.carry else float(price - d * sl_d), tp=None if sg.carry else float(price + d * tp_d),
-                 carry=sg.carry, entry_key=ek)
+                 sl=None if sg.carry else float(price - d * sl_d), carry=sg.carry, entry_key=ek)
         self.positions[key] = p
         self._remember(ek)
         self.event("entry", f"{sg.name} {coin} {p['side']} opened at {price:g} (${notional:,.0f})", now)
@@ -225,34 +236,36 @@ class Book:
             self.event("entry_dropped", f"{sg.name} {coin}: entry was not executed", now)
         return True
 
-    def _exit_reason(self, pos, now, d, price, c1h, prices_ok) -> tuple[str | None, float | None]:
+    @staticmethod
+    def _signal_off(pos, sg: Signal, coin: str) -> bool:
+        """Did the strategy really switch this trade's signal off? A target of 0 is not enough: it also appears when data is missing. All of
+        this must hold: the newest candle and its data were checked (exit_ok); it is newer than the candle that opened the trade; the same
+        calculation still says the signal was ON at that opening candle (if not, the calculation changed, not the market); and it now gives
+        a real answer that is different."""
+        if sg.error or not sg.exit_ok or not pos.get("signal_time"):
+            return False
+        opened = _ts(pos["signal_time"])
+        latest = direction(sg.table, coin, sg.signal_time)
+        return sg.signal_time > opened and direction(sg.table, coin, opened) == pos["dir"] and latest is not None and latest != pos["dir"]
+
+    def _exit_reason(self, pos, now, signal_off: bool, price, c1h, prices_ok) -> tuple[str | None, float | None]:
         et = _ts(pos["entry_time"])
         held = (now - et).total_seconds() / 3600
         dr = pos["dir"]
         if not pos.get("carry"):
-            # candles that closed since the entry hour (also covers time the app was off): stop-loss first
+            # stop-loss first. Candles also cover the time the app was off, but only those that OPENED at or after the entry fill count: the high
+            # and low of the hour in which it filled may be older than the trade. The live price below (and, for a demo trade, the stop order
+            # on the exchange) watches the rest of that hour. Demo trades carry Binance's own fill time, paper trades fill when they are entered.
             if c1h is not None and len(c1h):
-                seg = c1h[c1h.index >= et.floor("1h")]
-                for t, r in seg.iterrows():
-                    if dr > 0:
-                        if r["low"] <= pos["sl"]:
-                            return "sl", pos["sl"]
-                        if r["high"] >= pos["tp"]:
-                            return "tp", pos["tp"]
-                    else:
-                        if r["high"] >= pos["sl"]:
-                            return "sl", pos["sl"]
-                        if r["low"] <= pos["tp"]:
-                            return "tp", pos["tp"]
-            if prices_ok and price is not None:
-                if (dr > 0 and price <= pos["sl"]) or (dr < 0 and price >= pos["sl"]):
-                    return "sl", float(price)
-                if (dr > 0 and price >= pos["tp"]) or (dr < 0 and price <= pos["tp"]):
-                    return "tp", float(price)
+                seg = c1h[c1h.index >= _ts(pos.get("fill_time") or pos["entry_time"])]
+                if ((seg["low"] <= pos["sl"]) if dr > 0 else (seg["high"] >= pos["sl"])).any():
+                    return "sl", pos["sl"]
+            if prices_ok and price is not None and (price - pos["sl"]) * dr <= 0:
+                return "sl", float(price)
         px = float(price) if (prices_ok and price is not None) else None
         if self.cfg.max_hold_hours is not None and held >= self.cfg.max_hold_hours - 1e-9:
             return "time", px
-        if d != dr and (self.cfg.min_hold_hours is None or held >= self.cfg.min_hold_hours - 1e-9):
+        if signal_off and (self.cfg.min_hold_hours is None or held >= self.cfg.min_hold_hours - 1e-9):
             return "signal", px
         return None, None
 

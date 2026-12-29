@@ -1,0 +1,322 @@
+# Version 2 design notes
+
+Status words used here:
+
+* **BUILT** - in the code and covered by tests against a fake exchange.
+* **PLANNED** - written down only. No code exists. It must not be called safe until it has been checked on the Binance demo account.
+
+## 1. Separation from Version 1 - BUILT
+
+| What | How |
+|---|---|
+| Keys | Only `.env.v2`, only names starting with `V2_`. `.env` is never opened. |
+| Settings | `config/v2.toml`; a `V2_...` environment variable wins. |
+| State | `state_v2/`, claimed with `V2_INSTANCE.json`. A folder that has files but no such mark is refused. |
+| Port | 8766. Port 8765 is refused in the settings code. |
+| Order ids | End in `-V2`. The order code can neither create nor cancel an id without it. |
+| Hosts | Private requests go only to the Binance demo hosts. |
+
+Limit: the software cannot prove that the keys belong to a different account from Version 1's. It can only see that the account is empty on
+the first start, and that nothing unknown appears later.
+
+## 2. Start-up check - BUILT
+
+First start ever: no positions and no open orders of any kind, otherwise V2 stops. The passed check is written to `V2_INSTANCE.json` in one
+step (write, flush, rename), so a crash leaves it either done or not done. A damaged mark is an error, never a "first start".
+
+Every later start:
+
+| Found on the account | Result |
+|---|---|
+| Positions and orders that V2's own records explain | continue, then reconcile |
+| Less than recorded (for example a stop fired while V2 was off) | continue; reconciliation records the exit |
+| More quantity than recorded, or a coin/side with no record | stop |
+| An order without a V2 id, or a V2 id missing from the records | stop |
+| A different account code from the first start | stop |
+| Account cannot be read | wait and ask again; nothing is sent |
+
+While V2 is stopped by this check, it does not manage its own trades either. Their stop-loss orders stay on Binance, but signal exits and the
+24-hour close do not run until a person has looked.
+
+### An entry that was interrupted
+
+If V2 ends, or Binance stops answering, between "entry filled" and "stop-loss confirmed", the entry is looked up by its order id and completed:
+real price, stop-loss, 24 hours counted from the real entry. If it cannot be protected it is closed. This runs at every start and in every cycle
+until it is settled. Version 1's code does not have this step.
+
+## 3. Prices - BUILT
+
+Production public data: strategy signals and the paper book. Demo data: size, stop checks, exits and profit of demo trades. Price tables carry
+the market they came from, and the executor refuses a table marked "production". Both are used together in one place only: no entry when they differ by more than 1%.
+
+The stop **distance** still comes from the production candles of the signal, because that is part of the unchanged entry rule. It is applied to
+the real demo fill price.
+
+## 4. Moving a stop-loss: cancel first - BUILT; normal case checked on the Binance demo account, failure cases on the fake exchange only
+
+Binance cannot change a stop order; it can only be cancelled and placed again. "New first, then cancel" (the earlier plan, Option B) was dropped:
+for a moment the two stops of one trade would add up to more than the trade and could sell another strategy's share. Rule now: the active stops
+never add up to more than the open position. The price of that rule: for a moment the trade has no stop on Binance.
+
+`replace_stop` in `src/live/executor.py`:
+
+1. Checks, with nothing sent: the new price is better for the trade than the old one and not yet reached; the old stop is active for exactly the
+   trade's open quantity; Binance shows the trade's quantity. Otherwise nothing is touched.
+2. The plan is written to disk (`replacing`, stage `planned`).
+3. The old stop is cancelled. Whatever the answer (also a timeout), the old stop is looked up before anything else happens.
+4. Only when Binance confirms "cancelled, never fired": stage `cancelled`, the position is read once more, the new stop is placed for exactly the
+   trade's open quantity and looked up until it is active.
+
+| What happens | What the bot does |
+|---|---|
+| Cancel has no clear answer, old stop still active | Gives up; the old stop stays at its old price |
+| Cancel has no clear answer, lookup fails too | Sends nothing, alert; asks again every cycle |
+| Old stop fired (in full or in part) before or during the cancel | Books its fill once, places no new stop, closes only the rest of this trade |
+| New stop refused, or accepted and then not found | Closes this trade at market, its own quantity only |
+| New stop sent, no answer, lookup fails | Sends nothing more, alert; takes the stop over once Binance shows it |
+| Position unreadable or smaller than our records | Sends nothing, alert (after the cancel the alert says the trade has no stop) |
+| Program ends at stage `planned` | On restart the old stop is looked up: active = given up; cancelled = carried on; fired = booked |
+| Program ends at stage `cancelled` | On restart: a new stop that already exists is taken over, otherwise it is placed |
+
+Not confirmed on the demo exchange: how long the moment without a stop really lasts (cancel answer, two questions, new stop), and how Binance
+answers each of these requests. While the machine is off in that moment, the trade has no stop until the program runs again.
+
+## 5. Shared positions: whose quantity is it? - BUILT
+
+Binance keeps one position per coin and side, whoever bought it. The bot keeps the ownership itself. For every trade:
+
+    open quantity = entry fill - its own finished exit orders - what its own stop-loss sold
+
+| Rule | Where |
+|---|---|
+| No exit and no stop is ever larger than the open quantity of its own trade | `_exit_leg`, `_ensure_protection` in `src/live/executor.py` |
+| Before anything is sold, the other trades' quantities are taken off what Binance shows | `_ours` |
+| A stop that left the list is looked up first. If it fired, its real fill is booked once and nothing is put back | `_settle_stop`, `_settle_fired`, `_repair_stop` |
+| A stop that sold only a part: exactly the rest of that trade is closed | `_after_stop` |
+| It is not known what a stop did: nothing new is sent for that trade, and after a minute a person is told | `_doubt` |
+| A stop status Binance has not documented counts as "unknown", never as "cancelled" | `_algo_status` |
+| A stop is cancelled before the bot sells, and looked up again after the cancel in case it fired first | `_cancel` |
+| A new stop always gets a new id, and only after Binance confirms that the old one never fired | `_restore` |
+| A leftover stop of ours is cancelled only when every unit on that side belongs to a known open trade | `_cancel_orphan` |
+| A strategy cannot open a new trade while its last one is not finished | `open_leg` |
+
+The limit of this: it is our own record. Binance does not know the owners. If somebody trades by hand on the same coin and side, the bot sees a
+size it cannot explain, stops new entries and leaves the rest to a person.
+
+Tested only against the fake exchange. To confirm on the demo account: which status words a fired stop really goes through, how late the
+position and the fills appear, and what a partly filled stop looks like.
+
+## 6. Profit of one trade - BUILT
+
+    gross = (own exit price - own entry price) x quantity, in the trade's direction
+    net   = gross - own entry fee - own exit fees + own share of the funding
+
+* Slippage is already inside the fill prices. It is shown, never subtracted again.
+* Funding is read from the account and shared by size over the trades that were open at that moment. With longs and shorts on one coin, the
+  public funding rate decides who paid and who received. A payment is booked once (its id is remembered). One that fits no trade is listed and
+  given to nobody.
+* A trade that vanished from Binance without explanation ends, for funding, at the moment it was first seen gone.
+* Figures Binance does not show are estimated and labelled, or left empty. They are never written as 0.
+* The paper book has no funding.
+
+## 7. When is a "signal off" real? - BUILT
+
+All of this must hold (`src/live/signals.py`, `_signal_off` in `src/live/book.py`):
+
+1. The newest completed candle of the strategy's own timeframe is there for all its coins, with no gap, enough history and possible prices.
+2. The extra data the strategy uses (funding, Fear & Greed, MVRV) has the value for that candle.
+3. That candle is newer than the one that opened the trade.
+4. The same calculation still says "on" at the opening candle. If not, the data changed, not the market.
+5. The newest answer is a real, different answer, not an empty one.
+
+Otherwise the trade stays open with its stop-loss and its 24-hour limit. Entry rules do not use these checks and are unchanged.
+
+## 8. Which prices can trigger the stop? - BUILT
+
+Only prices from after the entry fill. The bot looks at the stop in three ways:
+
+| Check | When |
+|---|---|
+| The stop order on Binance (demo trades only) | All the time, from the entry on |
+| The live price | Every cycle (20 seconds), from the entry on |
+| Closed 1h candles | Candles that OPENED at or after the fill. They also show what happened while the program was off |
+
+* The candle of the hour in which the trade was filled does not count. It has one high and one low for the whole hour, and nobody can tell from it
+  whether they came before or after the fill. The next candle counts from its first price.
+* The fill time of a demo trade is the time Binance gives for the last fill, not the moment of our decision. Without a time from Binance it is the
+  moment we learned of the fill, which is never too early. The stop price is worked out from the real fill price.
+* Limit: a paper trade has no order on Binance. If its price touches the stop and comes back between two price readings, or while the program is
+  off, in the rest of the entry hour, the paper book does not see it.
+
+## 9. Close Everything - PLANNED
+
+A dashboard action for a later phase. Nothing in the dashboard can send an order today.
+
+* The user must confirm explicitly, for example by typing a word.
+* It halts new entries first.
+* It closes only the quantities in V2's own records and cancels only V2's own order ids. The existing `flatten-plan` command lists the whole account, so it cannot be used as the list.
+* It reads the account again and shows what is really left. "Done" appears only when V2's part is zero.
+* Anything that is not V2's is shown and left alone.
+
+What Phase 0 prepared: V2 order ids, V2-only records, and the function that separates "ours" from "not ours" (`src/live/instance.py`).
+
+## 10. Trade management, part 1: tracking and triggers - BUILT, log only
+
+Python decides WHEN an evaluation of an open trade would be needed and writes that down. It calls no AI, moves no stop, closes
+nothing and sends no order. Code: `src/live/manage_indicators.py`, `src/live/tracking.py`, `src/live/triggers.py`; settings: `[manage]`
+in `config/v2.toml`; records: `state_v2/manage.json` (+ `manage.bak.json`) and `state_v2/triggers.jsonl`.
+
+It only runs next to the real demo executor (`V2_EXECUTION_MODE=demo` and armed). With execution off or in dry-run nothing is tracked.
+
+**What is calculated**
+
+* On completed production 1-hour candles: RSI 14, MACD 12/26/9, ADX 14, ATR 14, EMA 20/50, Rate of Change 10, volume against the
+  average of the 20 candles before. The candle still forming is never used. Too little, old or damaged data gives "not ready",
+  never a number. The strategies' own indicators, timeframes and entry rules are untouched.
+* For each open trade, from Binance DEMO mark prices only: best price since entry, largest profit seen, pullback from the best
+  price, distance to the stop. Production candles are only ever used as ratios (ATR as a share of the price, crossings); a
+  production price level is never compared with a demo price.
+
+**Three kinds of evidence, never merged**
+
+| Label | Source | Meaning |
+|---|---|---|
+| `observed` | the 20-second demo mark price | the price was really seen there |
+| `possible` | high/low of a completed demo 1-minute mark-price candle | the price touched that level at some moment in that minute |
+| `indicator` | a completed production 1-hour candle | a ratio or a crossing, no price |
+
+A candle high/low is never a fill and never becomes a profit figure. A `possible` record stays `possible`; if the price is later
+really seen there, that sighting is written next to it (`observed_later`), not instead of it. The minute in which the order filled
+is never used, and neither is a candle that has not closed. High and low of one candle are never put in an order.
+
+**Triggers** (numbers in `[manage]`)
+
+| Trigger | Rule | Evidence |
+|---|---|---|
+| Profit milestone | profit from the real fill price first reaches +1%, +2%, +3% | observed or possible |
+| Sharp pullback | back from the best price by 1 x ATR, at least 0.5% (1% while ATR is not available) | observed or possible |
+| Near the stop | distance to the stop is down to 25% of what it was at entry | observed or possible |
+| Sharp adverse candle | one completed 1h candle against the trade by 1 x ATR (not the candle the trade was opened in) | indicator |
+| Unusual volatility | ATR above 1.8 x its 50-candle average, when it starts | indicator |
+| Momentum weakening | at least 2 of 4 turn against the trade on one candle: RSI crosses 50, MACD histogram crosses zero, ROC crosses zero, close crosses EMA 20 or EMA 20 crosses EMA 50. Long: downward crossings. Short: upward. | indicator |
+
+ADX measures strength, not direction. It is reported with every trigger as context and never counts as a condition.
+
+**One event, one record.** Every event has a fixed id: `<trade>:M1` (one per trade, whichever evidence finds it first),
+`<trade>:PULLBACK:<n>` (one per best price), `<trade>:NEARSTOP:<stop>`, `<trade>:MOMENTUM:<candle>` and so on. An id is written
+at most once, so a price and a candle finding the same thing, or a restart, cannot make a second record. Each 1-minute candle is
+processed once.
+
+**Cooldown and queue.** Everything waiting for a trade goes into ONE combined trigger (`<trade>:T<n>`) with the full picture:
+position, stop, tracking, milestone history, indicators, recent candles and the reasons. After a trigger, 15 minutes must pass
+before the next one for that trade. What happens meanwhile is kept and goes into the next trigger; a milestone is delayed, never
+dropped. A milestone is written in three steps (saved as reached, log line, saved as logged), so a crash between two steps is
+settled at the next start by the ids in the log.
+
+**After a failure**
+
+| What happened | What the program does | What is lost |
+|---|---|---|
+| Crash in the middle of writing | finishes the missing step from the ids in the log | nothing |
+| `manage.json` damaged or missing | uses `manage.bak.json` (one save older), then the log for anything newer; the damaged file is kept | nothing |
+| `manage.json` and backup gone, log intact | milestones and written triggers come back exactly from the log; a logged milestone no trigger carried yet is queued again | the watched best price: it restarts now, and the earlier part comes from 1-minute candles, marked `rebuilt` |
+| Last log line half written | skips it, keeps it in the file, copies it to `triggers.damaged.txt`, writes on a new line | that record; a lost trigger line is not written again |
+| Log missing, `manage.json` intact | starts a new log; milestones are not logged a second time | the old history |
+| Both gone | reads the candles since the fill. A milestone they show is recorded as `possible` with the label `recovered, earlier record unknown`, evaluated once more, and a warning is raised | exactly-once for those milestones: it cannot be promised here |
+
+Candles can only be read as far back as Binance serves them. A gap is flagged (`history_incomplete`) and a warning says that what
+happened in that time is unknown. Old moves found while rebuilding are not reported as fresh pullbacks.
+
+**It cannot get in the way.** The step runs last in every cycle, after the safety checks, reconciliation, stop handling and
+trading of that cycle, inside its own error guard. An error is shown on the dashboard data as a management error; it raises no
+halt and changes no safety state. The manager is handed copies of the open trades, the demo prices and the candles. It imports no
+order code, no executor and no HTTP library; its only request is one public demo GET for 1-minute candles, through its own
+read-only client with a 5-second timeout. If that request fails or the time is used up, the candle check is skipped for the
+cycle and the same candles are asked for again later.
+
+**Limits**
+
+* Not run against Binance yet: every test is offline. The first run with real demo trades is a separate step.
+* The thresholds are first guesses. How many triggers they produce is unknown until that run.
+* A move shorter than 20 seconds that does not show in a 1-minute mark-price candle is not seen.
+* A slow but successful candle request can delay the next cycle by a few seconds (at most one 5-second timeout after the
+  5-second budget is used up).
+* (`near the stop` now follows the confirmed stop: see section 11.)
+* No dashboard page yet; the data is in the snapshot under `manage`.
+
+## 11. Trade management, part 2: a mock advisor and the checks on its answer - BUILT, records only
+
+When a trigger (section 10) is written, a MOCK advisor answers it, Python checks the answer, and the result is written to
+`state_v2/decisions.jsonl` as "would do" with `executed: false`. That is all. No stop is moved, no trade is closed, no order is
+sent, and no real AI is called. Code: `src/live/decisions.py` (the checks), `src/live/advisor.py` (mock rules and the recorder);
+settings: `[ai]` in `config/v2.toml`.
+
+**Only `off` and `mock` exist.** Any other mode stops the start. The recorder refuses to be built around anything but the mock.
+The stop-moving code of section 4 is still called from nowhere in the bot.
+
+**The answer** must be exactly one JSON object and nothing else:
+`{"trigger": "<id>", "decision": "HOLD" | "UPDATE_STOP_LOSS" | "EXIT", "stop_price": <number, only with UPDATE_STOP_LOSS>, "reason": "<short text>"}`.
+Nothing is repaired: no text is cut away, no number is rounded.
+
+**The mock rules** (for testing the path only; they say nothing about good trading)
+
+| Situation | Mock answer |
+|---|---|
+| Milestone +1% / +2% / +3% | UPDATE_STOP_LOSS to entry / entry +1% / entry +2% (shorts mirrored), if that is better than the confirmed stop |
+| Sharp pullback or momentum weakening, in profit, 4 hours or older | EXIT |
+| Anything else | HOLD |
+
+"Entry" here is the plain fill price. That is a simplification. Before a real model manages stops, breakeven must include the
+entry and exit fees and the other trading costs.
+
+**What is rejected**
+
+| Check | Rejected when |
+|---|---|
+| Format | not valid JSON, not one object, any text around it, unknown or missing field, wrong type, NaN or Infinity |
+| Decision | not one of the three words |
+| Contradiction | HOLD or EXIT with a stop price; UPDATE_STOP_LOSS without one; a field given twice |
+| Old answer | for another trigger; older than 60 seconds; the trade closed, or its confirmed stop changed, since the question |
+| EXIT | the trade is younger than 4 hours |
+| Stop price | not a positive finite number; not on the exchange's price grid (it is rejected, never rounded) |
+| Stop direction | not strictly better than the stop confirmed on Binance (long: higher, short: lower) |
+| Stop distance | closer to the current demo price than `min_stop_gap` (0.2%), or on the wrong side of it |
+| Missing basis | no confirmed stop, no current demo price, or the price grid is not known |
+
+`min_stop_gap` is a first value for testing. It is not a distance that is safe in every market.
+Every rejection means: the confirmed stop stays, nothing is done. The record shows what was asked for and why it was refused.
+
+**Failures**
+
+| What happened | Result |
+|---|---|
+| The advisor raises an error, gives no answer, or takes longer than 20 seconds | technical failure; tried ONCE more after the cooldown, as attempt 2 of the same trigger |
+| The second attempt fails too | recorded; that is the end of it |
+| The answer is rejected (malformed, contradictory, unsafe, old) | recorded; never retried |
+| Today's budget would be passed | no question is sent; recorded; not retried |
+| The program ends after the question was sent and before the result was recorded | at the next start that attempt is closed as a technical failure (`interrupted`); it is not asked again under the same number |
+| The decision log is damaged or missing | handled like the trigger log (section 10) |
+| Anything in this code breaks | shown as a management error; tracking, triggers, safety, stops and reconciliation go on |
+
+**No duplicates.** Every question and every result has a fixed id: `<trigger>:A<n>` is written before attempt n is asked,
+`<trigger>:D<n>` holds what became of it. An id is written once. After a restart the two logs show exactly what is still owed:
+a trigger without a result, or one whose only attempt failed for a technical reason.
+
+**Near the stop now follows the confirmed stop.** The rule of section 10 is measured against the stop that is confirmed on
+Binance at this moment (the stop order was accepted and no replacement is under way). Each new confirmed stop starts a new
+measurement from the price at that moment; for the stop a trade was opened with, from the fill price. Without a confirmed stop
+nothing is measured, and the picture of a trigger says `stop_confirmed: false`.
+
+**An event id is used once, exactly.** Besides the short list of recent ids, every id that a written trigger carried is taken
+from the trigger log itself, however long ago it was written.
+
+**Limits**
+
+* A mock proves the path, not the judgement. It says nothing about what a real model will decide.
+* Nothing is executed. Joining an accepted decision to the stop-moving code is a later phase.
+* Not run against Binance: every test is offline. Like section 10, this only runs next to real demo trades.
+* "Confirmed" means: our record says Binance accepted the stop and no replacement is running. The exchange is re-read by
+  reconciliation every cycle, not at the instant an answer is checked.
+* The time limit is measured after the answer has come back. A call that never returns would hold up the loop; the mock cannot
+  do that, a real model could. That needs its own design before real calls are added.
+* A question interrupted by a crash may have been answered (and, with a real model, paid for) without a record of the answer.

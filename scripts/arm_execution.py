@@ -5,7 +5,7 @@
     python scripts/arm_execution.py disarm
 
 Arming reads the demo futures equity (read-only), fixes the size per strategy at equity / 9, and records the baseline for P&L.
-It refuses if the futures wallet is empty. It does not transfer funds or change any account setting.
+It refuses if the futures wallet is empty or Version 2's first-start account check has not passed yet. It does not transfer funds or change any account setting.
 """
 import sys
 from pathlib import Path
@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.live.demo import DemoClient  # noqa: E402
 from src.live.demo_setup import SYMBOLS  # noqa: E402
 from src.live.executor import ArmState, disarm, load_arm, write_arm  # noqa: E402
+from src.live.instance import initialized  # noqa: E402
 from src.live.settings import LiveSettings  # noqa: E402
 
 
@@ -30,7 +31,7 @@ def main(argv) -> int:
     if cmd == "status":
         a = load_arm(s.state_dir)
         print("ARMED:" if a else "NOT armed (order sending disabled)", a or "")
-        print("EXECUTION_MODE:", s.execution_mode)
+        print("V2_EXECUTION_MODE:", s.execution_mode)
         return 0
     if cmd == "disarm":
         print("Disarmed." if disarm(s.state_dir) else "Was not armed.")
@@ -42,6 +43,9 @@ def main(argv) -> int:
             return 2
         if "--yes" not in argv:
             print("Re-run with --yes to arm. This allows demo orders on", syms, "(virtual funds) within the caps you set.")
+            return 1
+        if not initialized(s.state_dir):
+            print("Not armed: the first-start check has not passed yet. Start Version 2 once with its demo keys: python scripts/run_live.py")
             return 1
         acct = DemoClient(s)._signed("futures", "/fapi/v2/account")
         row = next((a for a in acct.get("assets") or [] if a.get("asset") == "USDT"), None)   # USDT settlement balance only

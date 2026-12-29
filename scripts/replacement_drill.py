@@ -1,12 +1,12 @@
 """Replacement-protection drill on Binance DEMO. NEVER run `run` / `cleanup` without approval. Isolated from strategies
-(own folder state/demo_exec_replace_drill/, own strategy id 98, own safety guard).
+(own folder state_v2/demo_exec_replace_drill/, own strategy id 98, own safety guard).
 
     python scripts/replacement_drill.py plan      # nothing is sent: the drill, exact size/prices, pre-flight check
     python scripts/replacement_drill.py status    # read-only: the drill's own record + what the exchange shows
-    EXECUTION_MODE=demo python scripts/replacement_drill.py run --yes-place-demo-order       # the whole drill, one run, always ends flat
-    EXECUTION_MODE=demo python scripts/replacement_drill.py cleanup --yes-place-demo-order   # only after a killed run: close a leftover drill leg
+    V2_EXECUTION_MODE=demo python scripts/replacement_drill.py run --yes-place-demo-order       # the whole drill, one run, always ends flat
+    V2_EXECUTION_MODE=demo python scripts/replacement_drill.py cleanup --yes-place-demo-order   # only after a killed run: close a leftover drill leg
 
-Needs: BINANCE_TRADING_MODE=demo, armed for BTCUSDT, dashboard STOPPED. Execution stays off unless a command is prefixed as above.
+Needs: V2_BINANCE_TRADING_MODE=demo, armed for BTCUSDT, dashboard STOPPED. Execution stays off unless a command is prefixed as above.
 """
 import dataclasses
 import socket
@@ -22,6 +22,7 @@ from src.live import replacement_drill as rp  # noqa: E402
 from src.live.demo import DemoClient  # noqa: E402
 from src.live.execution import SymbolRules  # noqa: E402
 from src.live.safety import SafetyGuard  # noqa: E402
+from src.live.instance import initialized  # noqa: E402
 from src.live.settings import LiveSettings  # noqa: E402
 
 
@@ -38,9 +39,12 @@ def main(argv) -> int:
         print(__doc__)
         return 2
     s = LiveSettings.from_env()
+    if not initialized(s.state_dir):
+        print("Version 2's first-start account check has not passed yet. Start it once with its demo keys: python scripts/run_live.py")
+        return 1
     read_only = cmd in ("plan", "status")
     if s.execution_mode != "demo" and not read_only:
-        print("EXECUTION_MODE is not 'demo' for this command. Prefix it: EXECUTION_MODE=demo python scripts/replacement_drill.py", cmd)
+        print("V2_EXECUTION_MODE is not 'demo' for this command. Prefix it: V2_EXECUTION_MODE=demo python scripts/replacement_drill.py", cmd)
         return 1
     if read_only and s.execution_mode != "demo":
         s = dataclasses.replace(s, execution_mode="demo")        # the executor object needs it; every write is blocked below

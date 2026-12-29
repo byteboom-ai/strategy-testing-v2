@@ -32,20 +32,19 @@ def two_legs(tmp_path, fx=None):
 
 
 # ---------------------------------------------------------------------- exit rejected, protection restored, controlled retries
-def test_a_rejected_exit_restores_stop_and_target_with_fresh_ids_keeps_the_halt_and_retries_on_a_schedule(tmp_path):
+def test_a_rejected_exit_restores_the_stop_with_a_fresh_id_keeps_the_halt_and_retries_on_a_schedule(tmp_path):
     ex, fx, g = open_trade(tmp_path)
     q = float(ex.legs["1:BTC"]["qty"])
     fx.reject_exit = True
     tick(ex, T4)
     leg = ex.legs["1:BTC"]
     assert leg["state"] == "CLOSING" and fx.positions[POS] == pytest.approx(q)
-    assert leg["ids"]["S"] == "S1-1-BTC-L-26122210" and leg["ids"]["T"] == "T1-1-BTC-L-26122210"      # fresh ids, never the old ones
-    assert live_algos(fx) == {leg["ids"]["S"], leg["ids"]["T"]}
-    assert fx.algos["S-1-BTC-L-26122210"]["algoStatus"] == "CANCELED" and fx.algos["T-1-BTC-L-26122210"]["algoStatus"] == "CANCELED"
+    assert leg["ids"]["S"] == "S1-1-BTC-L-26122210-V2" and live_algos(fx) == {leg["ids"]["S"]}      # a fresh id, never the old one
+    assert fx.algos["S-1-BTC-L-26122210-V2"]["algoStatus"] == "CANCELED"
     assert all(float(fx.algos[c]["quantity"]) == pytest.approx(q) for c in live_algos(fx))
-    assert leg["protect"] == dict(S="NEW", T="NEW")
+    assert leg["protect"] == dict(S="NEW")
     assert g.halted()["source"] == "exit-failed"
-    assert "CRITICAL" in g.alerts()["1:BTC"]["text"] and "active again" in g.alerts()["1:BTC"]["text"]
+    assert "CRITICAL" in g.alerts()["1:BTC"]["text"] and "the stop-loss is active for 0.0123" in g.alerts()["1:BTC"]["text"]
     assert ex.open_rows({"BTC": 45000.0})[0]["alert"] and ex.open_rows({"BTC": 45000.0})[0]["protected"]
     n = len(exit_posts(fx))
     for s in (1, 5, 14):                                                                  # inside the retry window: nothing is sent
@@ -71,7 +70,7 @@ def test_retries_are_spaced_never_abandoned_and_each_exit_attempt_has_its_own_id
     assert gaps == [15, 30, 60, 120, 300, 300, 300, 300, 300]
     xs = [r[2]["newClientOrderId"] for r in exit_posts(fx)]
     assert len(xs) == 9 and len(set(xs)) == 9 and xs[0].startswith("X-") and xs[1].startswith("X2-") and xs[8].startswith("X9-")
-    assert len(live_algos(fx)) == 2 and fx.positions                                      # always exactly one live stop + one live target
+    assert len(live_algos(fx)) == 1 and fx.positions                                      # always exactly one live stop
     fx.reject_exit = False
     tick(ex, now)
     assert not fx.positions and not live_algos(fx) and len(ex.trades) == 1
@@ -124,7 +123,7 @@ def test_partial_exit_fill_protects_the_rest_then_sells_only_what_is_left(tmp_pa
     leg = ex.legs["1:BTC"]
     left = fx.positions[POS]
     assert 0 < left < q and float(leg["remaining"]) == pytest.approx(left) and leg["state"] == "CLOSING" and not ex.trades
-    assert live_algos(fx) == {leg["ids"]["S"], leg["ids"]["T"]} and leg["ids"]["S"].startswith("S1-")
+    assert live_algos(fx) == {leg["ids"]["S"]} and leg["ids"]["S"].startswith("S1-")
     assert all(float(fx.algos[c]["quantity"]) == pytest.approx(left) for c in live_algos(fx))   # protection resized to what is left
     assert g.halted()
     tick(ex, T4 + SEC(16))
@@ -153,7 +152,7 @@ def test_a_stale_position_read_never_leads_to_a_second_exit_or_protection_on_a_f
     now = T4
     tick(ex, now)
     assert "1:BTC" in ex.legs and not ex.trades                                           # Binance still SHOWS the position: not recorded yet
-    for _ in range(14):
+    for _ in range(25):
         now += SEC(301)                                                                   # longer than the longest retry wait
         tick(ex, now)
         if ex.trades:
@@ -179,11 +178,11 @@ def test_when_binance_cannot_be_read_nothing_is_sent_or_cancelled_and_a_critical
 def test_protection_that_cannot_be_restored_is_reported_as_critical_and_the_exit_keeps_being_retried(tmp_path):
     ex, fx, g = open_trade(tmp_path)
     fx.reject_exit = True
-    fx.reject_algo = {"STOP_MARKET", "TAKE_PROFIT_MARKET"}                                # the exchange refuses new protective orders too
+    fx.reject_algo = {"STOP_MARKET"}                                                      # the exchange refuses new protective orders too
     tick(ex, T4)
     leg = ex.legs["1:BTC"]
     assert "PROTECTION COULD NOT BE RESTORED" in g.alerts()["1:BTC"]["text"] and g.halted()
-    assert leg["protect"] == dict(S="MISSING", T="MISSING") and not live_algos(fx)
+    assert leg["protect"] == dict(S="MISSING") and not live_algos(fx)
     tick(ex, T4 + SEC(16))                                                                # it tries again, with yet another fresh id
     assert len(exit_posts(fx)) == 2 and ex.legs["1:BTC"]["protect_gen"]["S"] == 2
     fx.reject_exit, fx.reject_algo = False, set()
@@ -243,14 +242,14 @@ def test_one_legs_failed_exit_never_touches_the_other_strategys_protection_or_si
     fx.reject_exit_count = 1
     ex.step(T4, [sig(w=0.0, sid=1), sig(sid=2, w=0.5)], {"BTC": 45000.0}, {}, prices_ok=True)
     assert fx.positions[POS] == pytest.approx(q1 + q2)
-    assert ex.legs["2:BTC"]["ids"] == ids2 and all(fx.algos[ids2[w]]["algoStatus"] == "NEW" for w in "ST")   # untouched
+    assert ex.legs["2:BTC"]["ids"] == ids2 and fx.algos[ids2["S"]]["algoStatus"] == "NEW"                   # untouched
     assert float(fx.algos[ids2["S"]]["quantity"]) == pytest.approx(q2)
     l1 = ex.legs["1:BTC"]
-    assert l1["ids"]["S"].startswith("S1-") and all(float(fx.algos[l1["ids"][w]]["quantity"]) == pytest.approx(q1) for w in "ST")
+    assert l1["ids"]["S"].startswith("S1-") and float(fx.algos[l1["ids"]["S"]]["quantity"]) == pytest.approx(q1)
     ex.step(T4 + SEC(16), [sig(w=0.0, sid=1), sig(sid=2, w=0.5)], {"BTC": 45000.0}, {}, prices_ok=True)
     assert float(exit_posts(fx)[-1][2]["quantity"]) == pytest.approx(q1)                  # only this leg's own size
     assert fx.positions[POS] == pytest.approx(q2) and "1:BTC" not in ex.legs and "2:BTC" in ex.legs
-    assert live_algos(fx) == {ids2['S'], ids2['T']}
+    assert live_algos(fx) == {ids2['S']}
     assert ex.reconcile_and_repair(fx.state(), T4 + SEC(30)).ok
 
 
@@ -262,7 +261,7 @@ def test_an_unexplained_extra_position_is_never_closed_with_another_strategys_ex
     assert float(exit_posts(fx)[-1][2]["quantity"]) == pytest.approx(q1)                  # still only its own size, not q1 + the extra
     assert fx.positions[POS] == pytest.approx(q2 + 0.01) and not ex.trades                # not flat for this leg: NOT recorded as done
     assert "1:BTC" in ex.legs and g.halted() and "1:BTC" in g.alerts()
-    assert "2:BTC" in ex.legs and all(fx.algos[ex.legs["2:BTC"]["ids"][w]]["algoStatus"] == "NEW" for w in "ST")
+    assert "2:BTC" in ex.legs and fx.algos[ex.legs["2:BTC"]["ids"]["S"]]["algoStatus"] == "NEW"
 
 
 def test_a_position_smaller_than_our_records_is_closed_only_as_far_as_binance_shows_it(tmp_path):
@@ -285,8 +284,8 @@ def test_a_position_that_vanished_without_any_explanation_is_not_recorded_as_a_n
 
 
 # ---------------------------------------------------------------------- allow-list and reconciliation know the fresh ids
-@pytest.mark.parametrize("cid,ok", [("S1-1-BTC-L-26122210", True), ("T12-9-ETH-S-26122210", True), ("S1234-1-BTC-L-26122210", False),
-                                    ("Q1-1-BTC-L-26122210", False), ("S1-1-BTC-L-2612221", False), ("X2-1-BTC-L-26122210", False)])
+@pytest.mark.parametrize("cid,ok", [("S1-1-BTC-L-26122210-V2", True), ("S12-9-ETH-S-26122210-V2", True), ("T1-1-BTC-L-26122210-V2", False), ("S1234-1-BTC-L-26122210", False),
+                                    ("Q1-1-BTC-L-26122210", False), ("S1-1-BTC-L-2612221", False), ("X2-1-BTC-L-26122210-V2", False)])
 def test_fresh_protection_ids_pass_the_allow_list_only_in_the_approved_shape(cid, ok):
     params = dict(symbol="BTCUSDT", clientAlgoId=cid)
     if ok:
@@ -296,8 +295,8 @@ def test_fresh_protection_ids_pass_the_allow_list_only_in_the_approved_shape(cid
             od.validate_request("DELETE", ALGO, params)
 
 
-@pytest.mark.parametrize("cid,ok", [("X-1-BTC-L-26122210", True), ("X7-1-BTC-L-26122210", True), ("X123-99-AVAX-L-26122210", True),
-                                    ("X1234-1-BTC-L-26122210", False), ("S2-1-BTC-L-26122210", False)])
+@pytest.mark.parametrize("cid,ok", [("X-1-BTC-L-26122210-V2", True), ("X7-1-BTC-L-26122210-V2", True), ("X123-99-AVAX-L-26122210-V2", True),
+                                    ("X1234-1-BTC-L-26122210", False), ("S2-1-BTC-L-26122210-V2", False)])
 def test_exit_retry_ids_pass_the_allow_list_only_in_the_approved_shape(cid, ok):
     params = dict(symbol="BTCUSDT", side="SELL", positionSide="LONG", type="MARKET", quantity="0.01", newOrderRespType="RESULT", newClientOrderId=cid)
     if ok:
@@ -312,10 +311,10 @@ def test_reconciliation_recognises_restored_ids_and_flags_a_leftover_old_one(tmp
     fx.reject_exit = True
     tick(ex, T4)
     assert ex.reconcile_and_repair(fx.state(), T4 + SEC(5)).ok
-    fx.algos["S-1-BTC-L-26122210"]["algoStatus"] = "NEW"                                  # an old stop that should be gone
+    fx.algos["S-1-BTC-L-26122210-V2"]["algoStatus"] = "NEW"                                  # an old stop that should be gone
     kinds = [f.kind for f in ex.reconcile_and_repair(fx.state(), T4 + SEC(6)).findings]
     assert "orphan_protection" in kinds
-    assert sf.OUR_ID.match("X2-1-BTC-L-26122210") and sf.PROTECTIVE_ID.match("S3-1-BTC-L-26122210") and not sf.PROTECTIVE_ID.match("E-1-BTC-L-26122210")
+    assert sf.OUR_ID.match("X2-1-BTC-L-26122210-V2") and sf.PROTECTIVE_ID.match("S3-1-BTC-L-26122210-V2") and not sf.PROTECTIVE_ID.match("E-1-BTC-L-26122210-V2")
 
 
 def test_the_exit_code_never_sends_anything_but_the_approved_shapes(tmp_path):
@@ -328,5 +327,5 @@ def test_the_exit_code_never_sends_anything_but_the_approved_shapes(tmp_path):
         now += SEC(300)
     for m, path, q in fx.requests:                                                        # the fake only ever saw validated requests
         if m != "GET":
-            assert od.validate_request(m, path, q) in ("entry", "exit", "stop", "take_profit", "cancel")
+            assert od.validate_request(m, path, q) in ("entry", "exit", "stop", "cancel")
     assert all(r[2]["side"] in ("BUY", "SELL") and r[2]["positionSide"] == "LONG" and r[2]["type"] == "MARKET" for r in fx.posts(ORDER))

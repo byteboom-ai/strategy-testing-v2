@@ -5,7 +5,7 @@ Safety design (this phase can only READ balances):
     are rejected with an error and never contacted. There is no fallback of any kind.
   * Requests: only GET, only from a short allow-list of read-only paths (account/balance/time). Anything else
     (orders, cancels, transfers, position changes, POST/DELETE/PUT) raises ReadOnlyViolation before a request is built.
-  * Mode: BINANCE_TRADING_MODE must be exactly "demo"; any other value, or none, blocks every private request.
+  * Mode: V2_BINANCE_TRADING_MODE must be exactly "demo"; any other value, or none, blocks every private request.
   * Secrets: signed with HMAC-SHA256 from environment variables; never logged, never returned (errors are reduced to a
     short category + safe text; request URLs, which carry the signature, are never printed).
 """
@@ -52,12 +52,13 @@ READ_ONLY_PATHS = {
     # Step 1 setup checks (all GET, all read-only; nothing here can change a setting)
     ("futures", "/fapi/v1/exchangeInfo"): False,
     ("futures", "/fapi/v1/premiumIndex"): False,          # mark price (public)
+    ("futures", "/fapi/v1/markPriceKlines"): False,       # mark-price candles (public)
     ("futures", "/fapi/v1/positionSide/dual"): True,      # GET = read the position mode (POST would change it: not available)
     ("futures", "/fapi/v1/multiAssetsMargin"): True,        # GET = read
     ("futures", "/fapi/v1/symbolConfig"): True,           # leverage / margin type per symbol
     ("futures", "/fapi/v1/commissionRate"): True,
     ("futures", "/fapi/v1/openOrders"): True,             # GET = list
-    ("futures", "/fapi/v1/openAlgoOrders"): True,         # GET = list conditional (SL/TP) orders: proves the algo service exists
+    ("futures", "/fapi/v1/openAlgoOrders"): True,         # GET = list conditional (stop-loss) orders: proves the algo service exists
     ("futures", "/fapi/v3/positionRisk"): True,
 }
 
@@ -71,7 +72,7 @@ class ReadOnlyViolation(RuntimeError):
 
 
 class ModeRejected(RuntimeError):
-    """BINANCE_TRADING_MODE is missing or not 'demo'."""
+    """V2_BINANCE_TRADING_MODE is missing or not 'demo'."""
 
 
 class DemoError(Exception):
@@ -104,7 +105,7 @@ def check_endpoint(url: str, venue: str) -> str:
 
 def check_mode(mode: str) -> None:
     if mode != "demo":
-        raise ModeRejected("BINANCE_TRADING_MODE must be set to exactly 'demo' (got " + (repr(mode) if mode else "nothing") + ")")
+        raise ModeRejected("V2_BINANCE_TRADING_MODE must be set to exactly 'demo' (got " + (repr(mode) if mode else "nothing") + ")")
 
 
 def _num(v) -> float:
@@ -148,6 +149,7 @@ class DemoClient:
         self.origin = {"spot": check_endpoint(settings.demo_spot_url or SPOT_DEMO_URL, "spot"),
                        "futures": check_endpoint(settings.demo_futures_url or FUTURES_DEMO_URL, "futures")}
         self._offset_ms = {"spot": 0, "futures": 0}
+        self.account: str | None = None              # fingerprint of the account behind the keys (set by futures())
         self._http = httpx.Client(timeout=timeout, follow_redirects=False, transport=transport,
                                   headers={"User-Agent": "strategy-lab-readonly"})
 
@@ -241,6 +243,7 @@ class DemoClient:
                      unrealized=_num(b.get("crossUnPnl"))) for b in d
                 if abs(_num(b.get("balance"))) > 0 or abs(_num(b.get("crossUnPnl"))) > 0]
         rows.sort(key=lambda b: b["asset"])
+        self.account = account_fingerprint(d)
         out = dict(ok=True, error="", balances=rows)
         out.update(settle_view(rows))
         return out
@@ -252,6 +255,13 @@ def _exchange_state(client: DemoClient) -> dict:
 
     return parse_exchange_state(client._signed("futures", "/fapi/v3/positionRisk"), client._signed("futures", "/fapi/v1/openAlgoOrders"),
                                 client._signed("futures", "/fapi/v1/openOrders"))
+
+
+def account_fingerprint(balance_rows) -> str | None:
+    """A short one-way fingerprint of Binance's account code (accountAlias in the balance answer), or None when it is not given.
+    Lets V2 notice that its keys now belong to another account. The code itself is never stored or shown."""
+    alias = next((str(r["accountAlias"]) for r in balance_rows or [] if isinstance(r, dict) and r.get("accountAlias")), None)
+    return None if alias is None else hashlib.sha256(alias.encode()).hexdigest()[:16]
 
 
 _LABEL = {"invalid_keys": "keys rejected", "timeout": "timed out", "disconnected": "disconnected", "rate_limit": "rate limited"}
@@ -333,7 +343,7 @@ class DemoAccount:
         if self.read_exchange and res["futures"]["ok"]:
             try:
                 started = time.time()
-                exch = dict(ok=True, error="", read_started=started, **_exchange_state(self._client))
+                exch = dict(ok=True, error="", read_started=started, account=self._client.account, **_exchange_state(self._client))
             except DemoError as e:
                 exch = dict(ok=False, error=e.message)
             except Exception as e:  # noqa: BLE001
