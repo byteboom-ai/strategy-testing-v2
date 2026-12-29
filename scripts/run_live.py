@@ -1,5 +1,8 @@
 """Start the live monitor and dashboard (public Binance market data + read-only Binance DEMO balances; orders ONLY if V2_EXECUTION_MODE=demo and armed).
 
+[ai] mode in config/v2.toml: "off" (no advisor), "mock" (fixed test rules) or "real" (Claude; needs V2_ANTHROPIC_AUTH_TOKEN or
+V2_ANTHROPIC_API_KEY in .env.v2). Real mode without a credential stops the start: it is never replaced by the mock.
+
     python scripts/run_live.py                 # dashboard at http://127.0.0.1:8766
     python scripts/run_live.py --once          # one cycle, print a short text summary, exit (no server)
 
@@ -18,6 +21,96 @@ from src.live.instance import NotOurState, StartupCheck, claim_state_dir  # noqa
 from src.live.settings import LiveSettings, check_port, setup_logging  # noqa: E402
 
 
+class StartRefused(Exception):
+    """The start must stop here. The text says why (names only, never a secret)."""
+
+
+def build_management(s, *, execu, guard, rules, startup, say=print) -> dict:
+    """Tracking, triggers and the advisor (Phases 3 to 6) for a running demo executor.
+    -> dict(manager, actor, hold, watch, attach). attach(monitor) lets the read-only safety view see the monitor's last reconciliation.
+
+    What may change something on the exchange is decided by ONE setting, s.ai.acts ([ai] execute = true AND mode = "real"):
+    only then is the actor built (stop replacement / exit) and only then the hold policy (staying past the time limit). In every other
+    case the advisor's checked answers are records and nothing else, and every trade is closed at the normal limit.
+    Raises StartRefused when real mode cannot work; the mock is never used in its place."""
+    out = dict(manager=None, actor=None, hold=None, watch=None, attach=lambda mon: None)
+    if s.ai.mode != "off" and (execu is None or not s.manage.enabled):
+        say(f"Note: [ai] mode = \"{s.ai.mode}\" but the advisor is NOT running: it needs demo execution (armed) and [manage] enabled.")
+    if execu is not None and s.manage.enabled:               # Phase 3: tracking and triggers. It only records
+        from src.config import ExecConfig
+        from src.live.demo import DemoClient
+        from src.live.triggers import Manager, minute_fetcher, trades_from_legs
+
+        quick = DemoClient(s, timeout=s.manage.minute_timeout_seconds)      # its own read-only client, so a slow answer ends after this long
+        decider = None
+        if s.ai.mode in ("mock", "real"):
+            from src.live.advisor import DecisionLayer, MockAdvisor
+            from src.live.ai_actions import Actor, ClockWatch
+            from src.live.executor import load_arm
+            from src.live.stop_check import StopReader, safety_block
+
+            if s.ai.mode == "real":                          # real Claude. A problem here stops the start; the mock is never used instead
+                from src.live.claude_advisor import build
+
+                try:
+                    advisor = build(s)
+                except Exception as e:  # noqa: BLE001
+                    raise StartRefused(f"the real advisor could not be set up ({type(e).__name__}: {e}).") from None
+                if advisor.ignored:                          # names only
+                    say("Note: ignored for this bot (they belong to other programs; Version 2 reads only V2_... names): " + ", ".join(advisor.ignored))
+            else:
+                advisor = MockAdvisor(s.ai)                  # fixed test rules, no AI call
+            # Read-only views: a GET-only demo client with a short timeout (used on the advisor's side worker, never in the loop), the
+            # halt state with the last reconciliation and its age, the fee rate, and the state of the funding bookkeeping.
+            reader = StopReader(DemoClient(s, timeout=min(3.0, s.ai.stop_fresh_seconds)))
+            holder = {}
+            out["attach"] = lambda mon: holder.update(mon=mon)
+
+            def safety_view():
+                m = holder.get("mon")
+                age = m.reconcile_age() if m is not None else None
+                block = safety_block(guard, lambda: getattr(m, "last_reconcile", None), lambda: age, s.ai.reconcile_max_age_seconds)
+                if not block and startup is not None and not startup.passed:
+                    block = "the start-up account check has not passed"
+                return dict(halted=guard is None or guard.halted() is not None, block=block, reconcile_age=age)
+
+            decider = DecisionLayer(s.ai, s.state_dir, advisor, lambda coin: getattr(rules.get(f"{coin}USDT"), "tick", None),
+                                    ExecConfig().min_hold_hours, reader=reader, safety=safety_view, exit_fee_rate=ExecConfig().fee_rate,
+                                    funding_state=lambda: dict(checked_until=execu.funding.get("checked_until"), error=execu.funding.get("error")))
+            watch = out["watch"] = ClockWatch(DemoClient(s, timeout=3.0))   # this machine's clock against Binance's, on its own thread
+            watch.sample()
+
+            def clock_ok():
+                return watch.view(s.ai.max_clock_offset_seconds, s.ai.clock_max_age_seconds)
+
+            if s.ai.execute and not s.ai.acts:
+                say("Note: [ai] execute = true has NO effect in mock mode: the mock's fixed test rules are never carried out.")
+            if s.ai.acts and s.hold.extension_enabled:       # staying past the time limit is a change too: only when Python acts at all
+                from src.live.extension import HoldPolicy
+
+                hold = out["hold"] = HoldPolicy(s.hold, s.state_dir, normal_limit_hours=ExecConfig().max_hold_hours,
+                                                trades=lambda: trades_from_legs(execu.legs), decider=decider, safety=safety_view, clock_ok=clock_ok)
+                decider.hold_of = hold.facts
+                execu.book.hold_policy = hold                # the execution book only; the paper book keeps the plain 24-hour limit
+            if s.ai.acts:
+                price_client = DemoClient(s, timeout=3.0)
+
+                def price_of(symbol):
+                    return float(price_client.public("futures", "/fapi/v1/premiumIndex", {"symbol": symbol})["markPrice"])
+
+                out["actor"] = Actor(s.ai, s.state_dir, execu, decider, safety=safety_view, clock_watch=watch, price_of=price_of,
+                                     min_hold_hours=ExecConfig().min_hold_hours, armed=lambda: load_arm(s.state_dir) is not None)
+            who = (f"REAL Claude ({s.ai.model}, {advisor.credential} from the environment, at {advisor.address})" if s.ai.mode == "real"
+                   else "The MOCK advisor (fixed test rules, NOT Claude)")
+            say(f"{who} is ON. Daily budget {s.ai.daily_budget_usd:g} USD, at most {s.ai.max_calls_per_trade_per_day} questions per trade per day.")
+            say("Python ACTS on a decision that passes every check (stop replacement / exit on the DEMO account)." if out["actor"] is not None else
+                "Decisions are only RECORDED (decisions.jsonl). Nothing is done with them" + (": [ai] execute = false." if not s.ai.execute else "."))
+            say(f"Holding past {ExecConfig().max_hold_hours:g}h: " + (f"possible, {s.hold.period_hours:g}h at a time on real Claude's decision, never past "
+                f"{s.hold.absolute_max_hours:g}h." if out["hold"] is not None else "OFF. Every trade is closed at the limit."))
+        out["manager"] = Manager(s.manage, s.state_dir, minute_fetcher(quick) if s.manage.minute_candles else None, decider=decider, hold=out["hold"])
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true", help="run one cycle and print a summary instead of serving the dashboard")
@@ -31,6 +124,11 @@ def main() -> int:
     except NotOurState as e:
         print("STOPPED:", e)
         return 2
+    if s.ai.mode == "real" and s.ai_problem():               # asked for real Claude and it cannot work: stop, never fall back
+        print(f"STOPPED: [ai] mode = \"real\" but {s.ai_problem()}. Nothing was sent. The mock advisor is never used in its place.")
+        return 2
+    if s.ai.execute and s.ai.mode == "off":
+        print("Note: [ai] execute = true has no effect while [ai] mode = \"off\".")
     if not args.once:
         with socket.socket() as sk:                           # two bots must never write the same records
             sk.settimeout(0.5)
@@ -42,7 +140,7 @@ def main() -> int:
     from src.live.demo import DemoAccount
 
     demo = DemoAccount(s, read_exchange=True)                 # read-only Binance DEMO balances, positions and orders; places no orders
-    dry = execu = guard = market = startup = None
+    dry = execu = guard = market = startup = rules = None
     if s.keys_configured:
         startup = StartupCheck(s.state_dir)
         demo.refresh()
@@ -89,34 +187,14 @@ def main() -> int:
         else:
             dry = DryRunExecutor(s.state_dir / "demo_dryrun", ExecConfig(), rules, avail, s.dryrun_assumed_equity, marks=marks)
             print(f"V2_EXECUTION_MODE=dryrun: orders are built and journaled in {s.state_dir.name}/demo_dryrun/, NOTHING is sent to Binance.")
-    manager = None
-    if execu is not None and s.manage.enabled:               # Phase 3: tracking and triggers. LOG ONLY: it cannot send or change anything
-        from src.live.triggers import Manager, minute_fetcher
-
-        quick = DemoClient(s, timeout=s.manage.minute_timeout_seconds)      # its own read-only client, so a slow answer ends after this long
-        decider = None
-        if s.ai.mode == "mock":                              # Phase 4: fixed mock rules answer each trigger. RECORDS ONLY, no real AI call
-            from src.live.advisor import DecisionLayer, MockAdvisor
-
-            from src.live.stop_check import StopReader, safety_block
-
-            # Phase 5. All four are read-only views: a GET-only demo client with a short timeout, the halt state and the last
-            # reconciliation, the fee rate, and the state of the funding bookkeeping. None of them can change a trade.
-            reader = StopReader(DemoClient(s, timeout=min(3.0, s.ai.stop_fresh_seconds)))
-            holder = {}
-
-            def safety_view():
-                block = safety_block(guard, lambda: getattr(holder.get("mon"), "last_reconcile", None))
-                return dict(halted=guard is None or guard.halted() is not None, block=block)
-
-            decider = DecisionLayer(s.ai, s.state_dir, MockAdvisor(s.ai), lambda coin: getattr(rules.get(f"{coin}USDT"), "tick", None),
-                                    ExecConfig().min_hold_hours, reader=reader, safety=safety_view, exit_fee_rate=ExecConfig().fee_rate,
-                                    funding_state=lambda: dict(checked_until=execu.funding.get("checked_until"), error=execu.funding.get("error")))
-            print("Mock advisor is ON: its checked answers are written to decisions.jsonl as 'would do'. Nothing is done with them.")
-        manager = Manager(s.manage, s.state_dir, minute_fetcher(quick) if s.manage.minute_candles else None, decider=decider)
-    mon = Monitor(s, demo=demo, dryrun=dry, safety=guard, executor=execu, demo_market=market, startup=startup, manager=manager)
-    if manager is not None and manager.decider is not None:
-        holder["mon"] = mon                                    # read only: the decision layer looks at the last reconciliation result
+    try:
+        parts = build_management(s, execu=execu, guard=guard, rules=rules, startup=startup)
+    except StartRefused as e:
+        print(f"STOPPED: {e} Nothing was sent.")
+        return 2
+    mon = Monitor(s, demo=demo, dryrun=dry, safety=guard, executor=execu, demo_market=market, startup=startup, manager=parts["manager"],
+                  actor=parts["actor"], hold=parts["hold"], clock_watch=parts["watch"])
+    parts["attach"](mon)                                       # read only: the last reconciliation result and its age
     if args.once and execu is not None:
         print("--once is not allowed while demo execution is on (it would trade). Start the dashboard normally instead.")
         return 1

@@ -413,3 +413,191 @@ adds real AI stop management.
   call is still billed, how long it lives).
 * The stop read takes up to 3 seconds of the loop when Binance is slow (only for an accepted UPDATE_STOP_LOSS or EXIT).
 
+## 13. Required before any real AI decision can connect to execution - BUILT, tested on the fake exchange only
+
+These four requirements were mandatory before any AI decision could be connected to order execution. All four are now built.
+**How they were checked:** by automated tests on this machine, with a fake exchange and a stand-in advisor. None of them has
+run against the Binance demo account or with real Claude yet (section 14, "What is and is not verified").
+
+### 13.1 Fee-inclusive breakeven enforcement - BUILT
+
+A proposed stop that is better than the current stop but still on the losing side of the breakeven price **with costs** is
+rejected (`below_breakeven`). If a cost figure is missing, the stop is rejected too (`breakeven_unknown`): no stop is accepted
+on a guess. The rule is applied twice: when the answer is checked (`advisor.py`) and again at the moment of acting
+(`ai_actions.py`), with the costs of that moment. Switch: `[ai] stop_must_clear_breakeven` (true).
+
+Consequence, on purpose: while a trade's price is still below its breakeven with costs, the advisor cannot tighten the stop at
+all. The original stop stays. Tests: `tests/test_p6_real_advisor.py`, `tests/test_p6_actions.py`.
+
+### 13.2 Reconciliation freshness - BUILT
+
+Every exchange reading carries a stopwatch time. Acting needs a clean comparison with Binance whose reading is not older than
+`[ai] reconcile_max_age_seconds` (90). An older or unclean comparison stops the "actionable" mark and stops the actor. The same
+rule applies to granting a holding extension.
+
+### 13.3 Stop-read latency - BUILT
+
+The read of the stop from Binance no longer runs in the main loop. It runs on the advisor's side worker, right after the answer
+arrives. The loop only looks at the finished result. While an answer is awaited the loop also looks once a second between its
+20-second cycles, so a decision does not wait for the next cycle. A slow or stuck read costs the loop nothing; the decision
+simply gets no mark.
+
+### 13.4 Clock accuracy - BUILT
+
+* The age of an answer is the larger of the wall-clock age and the stopwatch age, so a clock that jumps cannot make an old
+  answer look new.
+* The "actionable" mark ends by a stopwatch deadline held in memory. It does not survive a restart, on purpose.
+* A side thread compares this machine's clock with Binance's every 30 seconds (one public read of the demo server's time).
+  Acting, and granting an extension, need a recent comparison (`clock_max_age_seconds`, 120) that was quick and shows a
+  difference of at most `max_clock_offset_seconds` (2). No measurement means no action.
+
+## 14. Trade management, part 4: real Claude, acting on decisions, and holding past 24 hours - BUILT; real Claude NOT yet called
+
+### The path of one decision
+
+```
+Python loop (every 20 s)          tracking and triggers, exactly as in section 10. No AI call in the loop.
+  -> a trigger is owed             +1/+2/+3%, sharp pullback, adverse move, unusual volatility, weakening momentum,
+                                   near the stop, or a holding-time review. Several at once become ONE question.
+  -> limits, checked BEFORE asking cooldown 15 min, 6 questions per trade per day (then only important ones), never more
+                                   than 10, daily budget with the worst-case cost of this question, pause after failures.
+  -> side worker asks the advisor  one request, no tools. The model sees the trade, never a key, never Binance.
+  -> the answer is UNTRUSTED text  format, allowed fields, action name, trigger id, age, length, 4-hour rule, price grid,
+                                   stop only in the trade's favour, distance to the price, breakeven with costs.
+  -> stop read from Binance DEMO   on the side worker; the mark lives 5 seconds.
+  -> execute = true AND real mode: the actor checks everything again NOW and then uses the EXISTING cancel-first stop
+                                   replacement, or the EXISTING exit of that one trade.
+```
+
+**One switch decides whether anything the advisor says changes anything:** `[ai] execute = true` together with `mode = "real"`
+(in the code: `AIConfig.acts`, asked by the decision layer, the actor, the hold policy and the start script). In every other case
+the checked answers are records and nothing else:
+
+| `[ai] mode` | `execute` | Stop moved / trade closed on the advisor's word | Trade held past 24 hours |
+|---|---|---|---|
+| `real` | `true` | yes, after every check | yes, under the rules below |
+| `real` | `false` | no (recorded only) | no: every trade is closed at 24 hours |
+| `mock` | either | no: the mock's fixed test rules are never carried out | no |
+| `off` | either | no advisor | no |
+
+With `execute = false` no actor and no hold policy are even built, no holding review is asked (or paid) for, and a trade that
+was extended in an earlier run is closed at the first check of the new run.
+
+There is one pipeline. The real advisor (`src/live/claude_advisor.py`) plugs into the same place as the mock: the same request
+builder, queue, reservation, time limit, one retry, checks and `decisions.jsonl`. The advisor's name must equal `[ai] mode`;
+the two are never swapped, and real mode never falls back to the mock.
+
+### What the model is asked
+
+* **Decision:** exactly one of HOLD, UPDATE_STOP_LOSS (with a price) or EXIT, plus a short reason, as one JSON object. The
+  provider is asked to hold the answer to that format; Python checks it again in any case.
+* **Evidence, kept apart:** the trade (id, coin, side, real fill price, quantity, confirmed stop, entry time), prices this bot
+  *observed* on the demo account (current price, best price, largest profit, pullback, distance to the stop), what *completed*
+  candles show, indicators of completed 1-hour candles (RSI, MACD, ADX, ATR, EMA 20/50, Rate of Change, relative volume), the
+  last completed candles, money (profit before and after costs, AI cost so far, kept apart from trading costs), the hard rules,
+  the holding-time facts, and its own earlier decisions about this trade with what became of them. A current price is never
+  presented as a candle close.
+* **No fixed rules:** the instructions say that +1/+2/+3% are reasons to look again, not instructions, and that there is no
+  fixed take-profit. Nothing in Python turns a milestone into a stop or an exit.
+
+### Acting (`src/live/ai_actions.py`), only with `[ai] execute = true` in real mode
+
+Before anything is sent, at that moment: execution on and armed; trading not halted; start-up check passed; reconciliation clean
+and recent; clock compared and close; the mark alive; the trade still open with the same quantity and the same confirmed stop;
+a price read now. For a stop: on the grid, better than the current stop, far enough from the price, at or beyond breakeven with
+costs. For an exit: at least 4 hours since the fill, and the execution book still holds the trade.
+
+Then, and only then: `executor.replace_stop` (section 4, unchanged, with its own failure handling: if the new stop cannot be
+placed, the executor closes that trade rather than leave it unprotected) or the execution book closes that one trade (the
+executor sells that trade's own quantity and cancels its own stop). Another strategy's share of the same Binance position is
+never touched.
+
+Records: `state_v2/actions.jsonl`. "About to act" is written before acting and the result after it. A decision is acted on at
+most once. A decision from before a restart is never carried out. An action interrupted by a restart is recorded as
+interrupted and is not done again; an unfinished stop replacement is finished by the executor's own start-up recovery.
+
+An exit by the advisor (`ai`) follows the same re-entry rule as a stop-loss or time exit: the same signal may open a new trade
+from the next hour.
+
+### Holding past 24 hours (`src/live/extension.py`, `[hold]` in config)
+
+* Without an extension every trade is closed at 24 hours, as before. Extensions exist only when Python acts on decisions
+  (`execute = true`, real mode). With `execute = false` the 24-hour limit holds for every trade, whatever the advisor says.
+* Shortly before the limit (45 minutes) the real advisor is asked once whether the trade may stay. A trade below +2% is not
+  asked about: no answer could extend it.
+* The trade stays for **one period of 4 hours** only if all of this holds: the advisor's checked answer to that review says
+  keep (HOLD or a stop update), it is from **real** mode and not older than 60 minutes; profit from the real fill price is at
+  least +2%; the stop is confirmed and at or beyond breakeven with costs; trading is not halted; reconciliation is clean and
+  recent; the clock check passes.
+* Every further period needs a new review and a new decision. No answer, a bad answer, an old answer or an EXIT means: closed
+  at the end of the period it has.
+* While extended, the trade is closed at once when the profit falls below +2%, the stop is no longer confirmed or no longer
+  covers the costs, trading is halted, or the bot runs with `execute = false`. (A halt blocks new entries only; exits still
+  run. So a halted bot does not keep a trade past its normal limit.)
+* Nothing is held longer than `absolute_max_hours` (72), whatever the advisor says. "No maximum" cannot be configured.
+* A trade that was closed or refused at a limit can never be extended afterwards, also after a restart (`state_v2/hold.jsonl`).
+* The exchange-side stop stays in place the whole time. The stop-loss, signal-off exit, emergency stop, daily loss limit and
+  reconciliation do not depend on the advisor and work when it is down.
+* Only the execution book uses this. The paper book keeps the plain 24-hour limit. The mock advisor cannot extend a trade.
+
+### Failures
+
+| What happens | What the bot does |
+|---|---|
+| Real mode without a credential, or with both | Refuses to start. Never uses the mock instead. |
+| Timeout, network error, provider error | Stop kept. One more try after the cooldown. Three in a row: 30-minute pause. |
+| Wrong credential, rate limit | Stop kept, nothing charged, one more try. |
+| Answer cut off, schema not kept, empty | Stop kept, real cost charged, one more try. |
+| Refusal, bad JSON, unknown field or action, too long | Rejected. Stop kept. Not asked again for that trigger. |
+| Budget, cooldown or call limit reached | The question is not sent. Stop kept. |
+| Restart while asking | The question is closed as interrupted and its reservation stays charged. A late answer is never used. |
+| New stop cannot be placed | The executor's existing fail-safe closes that trade (section 4). |
+| Halt, account mismatch, emergency stop | The advisor is not asked and nothing it said is carried out. |
+
+### Settings and secrets
+
+`[ai]` and `[hold]` in `config/v2.toml`; shipped with `mode = "off"` and `execute = false`. The credential is read from
+`.env.v2` only: `V2_ANTHROPIC_AUTH_TOKEN` **or** `V2_ANTHROPIC_API_KEY` (exactly one), optional `V2_ANTHROPIC_BASE_URL` for an
+approved gateway. It is given to the provider's library and nothing else: not logged, not stored, not in any record.
+
+* **How it is sent.** With the installed library (`anthropic` 2.25) the auth token and the API key are both sent the same way,
+  as the header `Authorization: Bearer <value>`. A gateway that accepts a bearer token at its own https address
+  (`V2_ANTHROPIC_BASE_URL`) therefore fits; a gateway that insists on an `x-api-key` header does not. Neither has been tried
+  against a real service.
+* **Not supported:** the login of the Claude Code terminal program, a saved profile of the `ant` command-line tool
+  (`ant auth login`), and anything else that is not one of the two variables above.
+* **Other programs' variables.** The library also reads plain `ANTHROPIC_...` variables by itself; one of them
+  (`ANTHROPIC_CUSTOM_HEADERS`) can add headers to every request and even replace the credential. Before the library is loaded
+  the bot therefore removes every `ANTHROPIC_...` variable from its own process (the start message names them; `V2_...` names
+  are not touched, and nothing outside the bot's process changes). The finished client is then checked: if it would not send
+  exactly this bot's credential to exactly this bot's address, real mode does not start.
+
+### What is and is not verified
+
+* **Verified by automated tests on this machine:** everything above, against a fake HTTP server under the real `anthropic`
+  library, a fake exchange, and a stand-in advisor (`tests/test_p6_*.py`).
+* **NOT verified:** real Claude has never been called. Whether the service accepts the request as built, how long it takes,
+  what it costs per question, and how good its decisions are, is unknown. No decision has been carried out on the Binance demo
+  account. The fake exchange proves the logic, not Binance's behaviour.
+* A mock or replayed run is never proof of real AI performance.
+
+### Demo test procedure (run by a person, step by step; nothing here starts by itself)
+
+Each step is a config change and a restart. Go on only when the step before looks right. The emergency stop works at every step:
+`python scripts/emergency_stop.py halt`.
+
+1. **Credential.** Put the token into `.env.v2` as `V2_ANTHROPIC_AUTH_TOKEN=...` (never into chat, code or config).
+2. **Mock, records only.** `[ai] mode = "mock"`, `execute = false`. Start the bot. Expect `decisions.jsonl` lines with
+   `"mode": "mock"` and "recorded only". This checks the machinery at no cost.
+3. **Real, records only.** `mode = "real"`, `execute = false`. Start. The start message must say "REAL Claude ... is ON" and
+   "Decisions are only RECORDED" and "Holding past 24h: OFF". After the first trigger check in `decisions.jsonl`:
+   `"mode": "real"`, the model name, tokens, cost, latency, and a sensible reason. Nothing is done with the decision: no stop
+   moves, no trade is closed on it, and no trade is held past 24 hours. Let it run for a day; compare the cost with the budget.
+   If the first call fails with `bad_request`, set `structured_output = false` and report it.
+4. **Real, acting.** Only after step 3 looks right: `execute = true`. Start. Expect "Python ACTS on a decision" and
+   "Holding past 24h: possible". Watch
+   `actions.jsonl`; after a stop update, confirm on the Binance demo site that the trade has exactly one stop at the new price.
+5. **24 hours.** Let one trade reach its limit. Check `hold.jsonl`: either a grant with its reason or a refusal with its
+   reason, and that the trade was closed when the rule says so.
+
+Stop at any surprise: `python scripts/emergency_stop.py halt`, then read `decisions.jsonl`, `actions.jsonl` and `hold.jsonl`.

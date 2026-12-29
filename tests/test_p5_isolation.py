@@ -91,7 +91,7 @@ def test_the_answer_of_an_abandoned_worker_is_never_used(tmp_path):
     assert workers() == []
     for i in range(3):
         look(e, T1 + (30 + i) * SEC, 101.2)
-    assert (tmp_path / "state" / tk.DECISION_FILE).read_bytes() == before and e.rows.calls == []
+    assert (tmp_path / "state" / tk.DECISION_FILE).read_bytes() == before      # (its own stop read, a GET on its own thread, leads nowhere)
     (r,) = lines(tmp_path)
     assert r["code"] == "timeout" and r["decision"] is None and not r["actionable"] and e.m.view()["ai"]["stuck_workers"] == 0
     hold = Scripted(dict(decision="HOLD"))
@@ -100,7 +100,7 @@ def test_the_answer_of_an_abandoned_worker_is_never_used(tmp_path):
     assert [(x["attempt"], x["decision"]) for x in lines(tmp_path)] == [(1, None), (2, "HOLD")] and len(hold.asked) == 1
 
 
-def test_an_answer_that_was_ready_in_time_but_is_collected_late_is_judged_by_its_own_time(tmp_path):
+def test_an_answer_that_was_ready_in_time_but_is_collected_late_is_accepted_without_a_mark(tmp_path):
     hang = Hang(UPDATE)
     e = setup5(tmp_path, hang, inline_wait_seconds=0.0, timeout_seconds=20, max_answer_age_seconds=60)
     look(e, T1, 101.2)
@@ -110,8 +110,9 @@ def test_an_answer_that_was_ready_in_time_but_is_collected_late_is_judged_by_its
     e.layer.flights[TRG].done.wait(5)
     e.clock.t += 40                                                           # ... and the loop comes back 40 seconds later
     look(e, T1 + 43 * SEC, 101.2)
-    assert lines(tmp_path)[0]["outcome"] == "accepted" and lines(tmp_path)[0]["actionable"] is True          # the STOP is read now, not 40 s ago
-    assert lines(tmp_path)[0]["valid_until_wall"] == 1043.0 + 5.0
+    (r,) = lines(tmp_path)                                                    # Phase 6: the stop was read by the side worker when the answer came,
+    assert r["outcome"] == "accepted" and r["actionable"] is False and r["actionable_code"] == "stop_read_old"      # 40 s ago: too old to act on
+    assert r["valid_until_wall"] is None and not e.layer.mark_alive(r)
 
 
 def test_an_answer_collected_after_the_age_limit_is_old(tmp_path):
@@ -125,7 +126,7 @@ def test_an_answer_collected_after_the_age_limit_is_old(tmp_path):
     e.clock.t += 61
     look(e, T1 + 64 * SEC, 101.2)
     (r,) = lines(tmp_path)
-    assert r["outcome"] == "rejected" and r["code"] == "old_answer" and not r["actionable"] and e.rows.calls == []
+    assert r["outcome"] == "rejected" and r["code"] == "old_answer" and not r["actionable"] and r["stop_seen"] is None
 
 
 def test_stuck_workers_cannot_pile_up(tmp_path):
@@ -180,12 +181,14 @@ def test_the_worker_gets_a_copy_and_holds_nothing_of_the_bot(tmp_path):
     (r,) = lines(tmp_path)
     assert got["thread"].startswith("advisor-") and threading.current_thread().name != got["thread"]
     assert [x["type"] for x in e.m.store.logged[TRG]["reasons"]] == ["milestone"]                 # the bot's own records were out of its reach
-    assert got["names"] == ["answer_format", "attempt", "breakeven", "min_hold_hours", "picture", "reasons", "sent_at", "stop", "tick", "trade", "trigger"]
+    assert got["names"] == ["answer_format", "attempt", "breakeven", "estimate", "history", "hold", "min_hold_hours", "picture", "reasons", "rules", "sent_at",
+                            "stop", "tick", "trade", "trigger"]
     assert r["outcome"] == "accepted" and r["stop_kept"] == 97.0 and r["trigger_reasons"] == ["milestone"] and e.trade["sl"] == 97.0
     assert "moved the stop from 97" in r["would_do"].replace("would move", "moved") and st["milestones"]["M1"]["state"] == "logged"
     src = ast.parse((SRC / "advisor.py").read_text(encoding="utf-8"))
     work = next(n for n in src.body if isinstance(n, ast.FunctionDef) and n.name == "_work")
-    assert [a.arg for a in work.args.args] == ["advisor", "request", "box", "done", "timer", "t0"]       # that is ALL a worker is ever handed
+    assert [a.arg for a in work.args.args] == ["advisor", "request", "box", "done", "timer", "t0", "verify"]     # ALL a worker is ever handed
+    assert "reader.read()" in (SRC / "advisor.py").read_text(encoding="utf-8").split("def _verify")[1].split("def mark_alive")[0]      # verify = a read-only look
     names = {n.id for n in ast.walk(work) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(work) if isinstance(n, ast.Attribute)}
     assert not names & {"log", "reader", "safety", "legs", "store", "client", "flights", "self"}
 
@@ -238,7 +241,7 @@ def test_a_trade_that_closes_while_its_question_is_out(tmp_path):
     e.layer.flights[TRG].done.wait(5)
     e.m.step(T1 + 40 * SEC, [], px(101.2), True, None)
     (r,) = lines(tmp_path)
-    assert r["outcome"] == "rejected" and r["code"] == "old_answer" and r["actionable"] is False and e.rows.calls == [] and e.layer.flights == {}
+    assert r["outcome"] == "rejected" and r["code"] == "old_answer" and r["actionable"] is False and r["stop_seen"] is None and e.layer.flights == {}
     hang2 = Hang()
     e2 = setup5(tmp_path / "b", hang2, inline_wait_seconds=0.0, timeout_seconds=20)       # ... and one that never answers after the trade closed
     look(e2, T1, 101.2)
@@ -357,7 +360,7 @@ def test_a_stuck_advisor_does_not_stop_a_real_halt_and_the_halt_silences_the_adv
     sent = w.writes()
     w.cycle(price=45500.0)
     (r,) = decisions(tmp_path)
-    assert r["outcome"] == "rejected" and r["code"] == "halted" and not r["actionable"] and w.reads.calls == []
+    assert r["outcome"] == "rejected" and r["code"] == "halted" and not r["actionable"] and r["stop_seen"] is None
     for _ in range(3):
         w.cycle(price=46400.0)                                                # new milestones during the halt: recorded, but nobody is asked
     assert len(hang.asked) == 1 and len(decisions(tmp_path)) == 1 and w.writes() == sent
@@ -411,9 +414,11 @@ def test_breakeven_py_is_arithmetic_only():
                                               "decimal.ROUND_CEILING", "decimal.ROUND_FLOOR"}
 
 
-def test_safety_orders_executor_monitor_and_the_emergency_stop_do_not_know_phase_5():
+def test_safety_orders_executor_book_and_the_emergency_stop_do_not_know_the_advisor():
+    # Phase 6: monitor.py is no longer in this list. It hands a checked decision to ai_actions.py (see test_p6_isolation.py for how narrow
+    # that door is). Everything that sends orders, keeps the books or guards the account still knows nothing of the advisor.
     files = [SRC / n for n in ("executor.py", "orders.py", "execution.py", "safety.py", "book.py", "venue.py", "demo.py", "feed.py", "signals.py",
-                               "instance.py", "accounting.py", "monitor.py", "desk.py", "server.py")]
+                               "instance.py", "accounting.py", "desk.py", "server.py")]
     files += [ROOT / "scripts" / "emergency_stop.py", ROOT / "scripts" / "arm_execution.py", ROOT / "src" / "engine.py", ROOT / "src" / "indicators.py",
               *sorted((ROOT / "src" / "strategies").glob("*.py"))]
     for f in files:
@@ -421,27 +426,35 @@ def test_safety_orders_executor_monitor_and_the_emergency_stop_do_not_know_phase
         assert not any(w in text for w in ("stop_check", "breakeven", "StopReader", "mark_alive", "actionable", "advisor", "DecisionLayer")), f.name
 
 
-def test_nothing_in_the_bot_reads_an_actionable_mark_to_act_on_it():
+def test_only_the_actor_acts_on_an_actionable_mark_and_only_it_calls_the_stop_replacement():
+    """Phase 6: exactly one file may act on a decision (ai_actions.py), and it is the only caller of the executor's stop replacement."""
     users = sorted(f.name for f in list(SRC.glob("*.py")) + list((ROOT / "scripts").glob("*.py"))
                    if any(w in f.read_text(encoding="utf-8") for w in ("mark_alive", "valid_until", "actionable")))
-    assert users == ["advisor.py", "settings.py", "stop_check.py"]            # the layer writes it, the helper defines it, the config names it
-    assert "mark_alive(" not in (SRC / "advisor.py").read_text(encoding="utf-8")                 # and even the layer never asks whether one is alive
+    assert users == ["advisor.py", "ai_actions.py", "settings.py", "stop_check.py"]
     callers = [f.name for f in sorted(SRC.glob("*.py")) if "replace_stop(" in f.read_text(encoding="utf-8")]
-    assert callers == ["executor.py"]                                         # the stop-moving code is still called from nowhere
+    assert callers == ["ai_actions.py", "executor.py"]
+    closers = [f.name for f in sorted(SRC.glob("*.py")) if "close_by_decision(" in f.read_text(encoding="utf-8")]
+    assert closers == ["ai_actions.py", "book.py"]
 
 
-def test_run_live_gives_the_layer_read_only_views_and_only_in_mock_mode():
+def test_run_live_gives_the_layer_read_only_views_and_never_swaps_the_advisors():
     text = (ROOT / "scripts" / "run_live.py").read_text(encoding="utf-8")
-    mock = text[text.index('if s.ai.mode == "mock":'):text.index("manager = Manager(")]
-    assert "StopReader(DemoClient(s, timeout=min(3.0, s.ai.stop_fresh_seconds)))" in mock and text.count("StopReader(") == 1
-    assert "OrderClient" not in mock and "execu." not in mock.replace("execu.funding.get(", "") and "replace_stop" not in text
-    assert "anthropic" not in text.lower() and 'if s.ai.mode == "mock":' in text and text.count("MockAdvisor(") == 1
+    assert "StopReader(DemoClient(s, timeout=min(3.0, s.ai.stop_fresh_seconds)))" in text and text.count("StopReader(") == 1
+    assert "OrderClient" not in text and "replace_stop" not in text and text.count("MockAdvisor(") == 1 and "import anthropic" not in text
+    real = text[text.index('if s.ai.mode == "real":                          # real Claude'):text.index("advisor = MockAdvisor(s.ai)")]
+    assert "build(s)" in real and "raise StartRefused(" in real and "MockAdvisor" not in real   # a real-mode problem stops the start; no fallback
+    stop = text[text.index("except StartRefused as e:"):text.index("mon = Monitor(")]
+    assert "return 2" in stop and "build_management(" not in stop                           # ... and main() ends there, with no second try
+    assert 'if s.ai.mode == "real" and s.ai_problem():' in text
+    assert "if s.ai.acts:" in text and text.count("Actor(") == 1                            # nothing acts unless execute is on AND the advisor is real
+    assert "if s.ai.acts and s.hold.extension_enabled:" in text and text.count("HoldPolicy(") == 1   # ... and nothing is held longer either
+    assert "s.ai.execute:" not in text.replace("if s.ai.execute and not s.ai.acts:", "").replace('if not s.ai.execute else', "")
 
 
-def test_the_only_modes_are_still_off_and_mock():
+def test_the_only_modes_are_off_mock_and_real():
     from src.live.settings import AI_MODES
-    assert AI_MODES == ("off", "mock")
-    for mode in ("live", "real", "claude", "on", "", None):
+    assert AI_MODES == ("off", "mock", "real")
+    for mode in ("live", "claude", "on", "", None):
         with pytest.raises(ValueError):
             AIConfig.from_config(dict(mode=mode))
     with pytest.raises(ValueError):

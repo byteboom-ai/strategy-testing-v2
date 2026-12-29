@@ -85,13 +85,15 @@ def _fields(obj: dict, max_reason: int) -> tuple[str, Decimal | None, str]:
 
 
 def check(text, *, trigger: str, direction: int, sent_at: float, now: float, trade_open: bool, stop_at_request, stop_now, price_now,
-          hours_held: float, tick, min_hold_hours: float, max_age: float, min_gap: float, max_reason: int) -> dict:
+          hours_held: float, tick, min_hold_hours: float, max_age: float, min_gap: float, max_reason: int, elapsed: float | None = None) -> dict:
     """Judge one answer.
 
     trigger / sent_at / stop_at_request   what was asked: the trigger id, when (seconds), and the confirmed stop at that moment
     now / trade_open / stop_now / price_now / hours_held   the trade as it is at this moment. stop_now is the stop CONFIRMED on Binance
                                           (None = no confirmed stop); price_now is the current Binance DEMO price (None = not known)
     tick                                  the exchange's price step for this coin (Decimal; None = not known)
+    elapsed                               seconds since the question was sent by the STOPWATCH (time.monotonic), or None. The wall clock
+                                          can be set back or forward while the bot runs; the older of the two ages is the one that counts
 
     Returns dict(accepted, code, why, decision, stop_price, reason). On a rejection `decision` and `stop_price` still show what was
     asked for (when it could be read), but `accepted` is False and nothing may be done with them.
@@ -104,6 +106,8 @@ def check(text, *, trigger: str, direction: int, sent_at: float, now: float, tra
         if obj["trigger"] != trigger:
             raise _Bad("old_answer", "the answer is for another trigger")
         age = now - sent_at
+        if elapsed is not None:
+            age = max(age, float(elapsed)) if math.isfinite(age) and age >= 0 and float(elapsed) >= 0 else float("nan")
         if not math.isfinite(age) or age < 0 or age > max_age:
             raise _Bad("old_answer", f"the answer is {age:.0f} seconds old; the limit is {max_age:g}")
         if not trade_open:

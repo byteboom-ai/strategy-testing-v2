@@ -136,7 +136,7 @@ or weakening momentum. It calls no AI, moves no stop and sends no order. Setting
 
 **Trade management, part 2 (records only).** A *mock* advisor with fixed rules answers each trigger with HOLD, UPDATE_STOP_LOSS or EXIT. Python checks
 every answer (format, contradictions, age, the 4-hour rule, and that a stop only moves in the trade's favour, on the price grid, away from the price) and
-writes the result to `state_v2/decisions.jsonl` as "would do". Nothing is executed and no real AI is called: `[ai] mode` accepts only `off` or `mock`.
+writes the result to `state_v2/decisions.jsonl` as "would do". In this part nothing is executed and no real AI is called.
 Details and limits: `docs/V2_DESIGN.md`, section 11.
 
 **Trade management, part 3 (records only).** The advisor is asked on a side worker, so the 20-second loop never waits for it; a worker that never
@@ -145,6 +145,15 @@ reservation before it is asked, and a restart rebuilds what is owed from the log
 EXIT is marked "actionable" only if the stop is read from Binance DEMO at that moment and is exactly the stop in the records; the mark ends 5 seconds
 after that read, and nothing acts on it. The mock's stop is never on the losing side of the breakeven price with costs (real entry fee, estimated exit
 fee, slippage allowance, funding so far); if a cost figure is missing it proposes no stop. Details and limits: `docs/V2_DESIGN.md`, section 12.
+
+**Trade management, part 4 (real Claude; off by default).** `[ai] mode` is `off`, `mock` or `real`. In `real` mode the same questions go to Claude
+through the `anthropic` library (credential from `.env.v2`: `V2_ANTHROPIC_AUTH_TOKEN` or `V2_ANTHROPIC_API_KEY`; without one the bot refuses to start
+and never uses the mock instead). The answer is untrusted text and passes the same checks. With `[ai] execute = false` decisions are only recorded: no stop moves, no trade is closed on
+them and no trade is held past 24 hours. The mock's decisions are never carried out, whatever `execute` says. In real mode with
+`execute = true` Python checks everything again and then moves the stop with the existing cancel-first replacement or closes that one trade
+(`state_v2/actions.jsonl`). A profitable trade with a safe stop may stay past 24 hours, 4 hours at a time, only on a fresh decision of real Claude and
+never past 72 hours (`[hold]`, `state_v2/hold.jsonl`). **Real Claude has not been called yet; this was tested with a fake provider and a fake exchange
+only.** Details, limits and the step-by-step demo test: `docs/V2_DESIGN.md`, sections 13 and 14.
 
 ## Live monitoring dashboard (monitor mode: no orders)
 

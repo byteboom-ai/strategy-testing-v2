@@ -45,9 +45,11 @@ class StopReader:
             return dict(ok=False, rows=[], error=redact(f"{type(e).__name__}: {e}")[:160], started=t0, started_wall=w0, took=self.timer() - t0)
 
 
-def safety_block(guard, reconciliation) -> str:
+def safety_block(guard, reconciliation, age=None, max_age: float | None = None) -> str:
     """Why nothing may be marked actionable right now ('' = no reason). `guard` is the safety guard, `reconciliation()` gives the last
-    comparison of the bot's records with the exchange. Anything unknown or unreadable counts as a reason."""
+    comparison of the bot's records with the exchange. Anything unknown or unreadable counts as a reason.
+    Phase 6: `age()` gives how many seconds ago (by the stopwatch) the exchange reading behind that comparison was STARTED, or None
+    when that is not known. With `max_age`, a comparison that is older, or of unknown age, is a reason too."""
     try:
         if guard is None:
             return "no safety guard"
@@ -56,7 +58,15 @@ def safety_block(guard, reconciliation) -> str:
         rec = reconciliation()
         if rec is None:
             return "no reconciliation has run yet"
-        return "" if rec.ok is True else "the last reconciliation was not clean"
+        if rec.ok is not True:
+            return "the last reconciliation was not clean"
+        if max_age is not None:
+            a = age() if age is not None else None
+            if a is None:
+                return "the age of the last reconciliation is not known"
+            if not 0 <= a <= max_age:
+                return f"the last reconciliation is {a:.0f} seconds old (limit {max_age:g})"
+        return ""
     except Exception as e:  # noqa: BLE001
         return f"the safety state cannot be read ({type(e).__name__})"
 

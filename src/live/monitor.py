@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import threading
+import time
 
 import numpy as np
 import pandas as pd
@@ -22,6 +23,7 @@ from .signals import input_problem
 from .venue import DEMO, VenuePrices
 
 log = logging.getLogger("live.monitor")
+AI_LOOK_SECONDS = 1.0              # while an answer of the advisor is awaited, look for it this often between two cycles
 
 
 def _fmt_hold(hours: float) -> str:
@@ -38,10 +40,15 @@ def _num(v):
 
 class Monitor:
     def __init__(self, settings: LiveSettings, feed: LiveFeed | None = None, book: Book | None = None, strategy_list=None,
-                 clock=None, demo=None, dryrun=None, safety=None, executor=None, demo_market=None, startup=None, manager=None):
+                 clock=None, demo=None, dryrun=None, safety=None, executor=None, demo_market=None, startup=None, manager=None,
+                 actor=None, hold=None, clock_watch=None):
         self.s = settings
         self.executor = executor                  # DemoExecutor (real DEMO orders) or None (the default)
-        self.manager = manager                    # triggers.Manager (Phase 3: tracking and triggers, LOG ONLY) or None
+        self.manager = manager                    # triggers.Manager (tracking, triggers, and the advisor's recorded answers) or None
+        self.actor = actor                        # ai_actions.Actor (Phase 6: acts on a checked decision) or None = decisions are only recorded
+        self.hold = hold                          # extension.HoldPolicy (Phase 6: staying past 24 hours) or None = always closed at the limit
+        self.clock_watch = clock_watch            # ai_actions.ClockWatch or None; runs on its own thread (server.py)
+        self.reconcile_read_mono = None           # stopwatch time at which the exchange reading of the last reconciliation was STARTED
         self.manage_error = ""
         self.demo_market = demo_market            # DemoMarket: the only prices demo trades may use (None = no demo prices, no entries)
         self.startup = startup                    # StartupCheck: until it has passed the executor is not run at all
@@ -163,7 +170,48 @@ class Monitor:
     def run_forever(self, stop: threading.Event) -> None:
         while not stop.is_set():
             self.cycle()
-            stop.wait(self.s.poll_seconds)
+            end = time.monotonic() + self.s.poll_seconds
+            while not stop.is_set():
+                left = end - time.monotonic()
+                if left <= 0:
+                    break
+                busy = self._ai_busy()
+                stop.wait(min(AI_LOOK_SECONDS, left) if busy else left)
+                if busy and not stop.is_set():
+                    self._ai_look()
+
+    def reconcile_age(self) -> float | None:
+        """Seconds (by the stopwatch) since the exchange reading behind the last reconciliation was started. None = not known."""
+        return None if self.reconcile_read_mono is None else time.monotonic() - self.reconcile_read_mono
+
+    def _ai_busy(self) -> bool:
+        d = getattr(self.manager, "decider", None)
+        return d is not None and bool(d.flights or d.outbox)
+
+    def _ai_look(self) -> None:
+        """Between two cycles, while an answer of the advisor is awaited: record it when it is there, and let the actor and the hold
+        policy see it. No market data is read and no strategy is run here. Whatever goes wrong is shown and the loop goes on."""
+        try:
+            from .triggers import trades_from_legs
+
+            mk, now = self.demo_market, self.clock()
+            trades = trades_from_legs(self.executor.legs) if self.executor is not None else []
+            self.manager.answers(now, trades, self._demo_prices().copy(), mk is not None and mk.prices_fresh())
+            self._ai_act(now)
+        except Exception as e:  # noqa: BLE001
+            from .settings import redact
+
+            self.manage_error = redact(f"{type(e).__name__}: {e}")[:200]
+            log.exception("looking for the advisor's answer failed (trading and safety are not affected)")
+
+    def _ai_act(self, now) -> None:
+        """Phase 6. The actor checks everything again by itself and uses the executor's existing stop replacement and exit. The hold
+        policy can only postpone the time limit. Neither can halt trading, clear a halt or change a safety state."""
+        mk = self.demo_market
+        if self.actor is not None:
+            self.actor.step(now)
+        if self.hold is not None:
+            self.hold.consider(now, self._demo_prices().copy(), mk is not None and mk.prices_fresh())
 
     def _demo_prices(self) -> VenuePrices:
         """Prices for everything about a demo trade. Never the production feed: without a demo source there simply are none."""
@@ -195,6 +243,7 @@ class Monitor:
             e = d.get("exchange") if d else None
             if e and e.get("ok") and d.get("checked_at") != self._reconciled_at and ex.reading_is_current(e):
                 self.last_reconcile = ex.reconcile_and_repair(e, now)
+                self.reconcile_read_mono = e.get("read_started_mono")       # None = its age is unknown, and then nothing acts on a decision
                 self.safety.check_reconciliation(self.last_reconcile) if self.safety else None
                 self._reconciled_at = d.get("checked_at")
                 self._recovered = True
@@ -221,8 +270,10 @@ class Monitor:
 
             mk = self.demo_market
             trades = trades_from_legs(self.executor.legs) if self.executor is not None else []
-            self.manager.step(self.clock(), trades, self._demo_prices().copy(), mk is not None and mk.prices_fresh(),
+            now = self.clock()
+            self.manager.step(now, trades, self._demo_prices().copy(), mk is not None and mk.prices_fresh(),
                               self.feed.data.candles.get("1h", {}), self.feed.candles_fresh("1h"))
+            self._ai_act(now)
             self.manage_error = ""
         except Exception as e:  # noqa: BLE001
             from .settings import redact
@@ -503,7 +554,8 @@ class Monitor:
                           currency="USDT")),
             connections=self._connections(), demo=self._demo_view(),
             safety=None if self.safety is None else self.safety.view(self.last_reconcile),
-            manage=None if self.manager is None else dict(self.manager.view(), error=self.manage_error),
+            manage=None if self.manager is None else dict(self.manager.view(), error=self.manage_error,
+                                                          **({} if self.actor is None else dict(actions=self.actor.view()))),
             real=self._real_view(px), paper=self._paper_view(px),
             strategies=self._strategy_rows(now), skipped=[dict(n=5, name="News trading", reason="no suitable data source")],
             open_trades=open_rows, recent_trades=recent, desk=self._desk_view(now, px), prices=dict(px),

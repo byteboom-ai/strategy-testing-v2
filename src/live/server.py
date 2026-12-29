@@ -24,6 +24,8 @@ def create_app(monitor: Monitor, run_loop: bool = True) -> FastAPI:
             threads.append(threading.Thread(target=monitor.run_forever, args=(stop,), daemon=True, name="monitor"))
             if monitor.demo is not None:          # read-only balance checks run on their own thread
                 threads.append(threading.Thread(target=monitor.demo.run_forever, args=(stop,), daemon=True, name="demo-readonly"))
+            if getattr(monitor, "clock_watch", None) is not None:          # compares this machine's clock with Binance's (read-only)
+                threads.append(threading.Thread(target=monitor.clock_watch.run_forever, args=(stop,), daemon=True, name="clock-watch"))
             for t in threads:
                 t.start()
         yield

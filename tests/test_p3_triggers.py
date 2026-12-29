@@ -523,7 +523,7 @@ def test_trades_are_copied_out_of_the_executor_records_and_only_open_ones():
     before = repr(legs)
     out = tg.trades_from_legs(legs)
     base = dict(key="1:BTC", coin="BTC", dir=-1, qty="0.003", entry_price=45010.0, fill_time=FILL.isoformat(),
-                qty_filled="0.004", entry_fee=None, funding=0.0, stop_id=None)            # Phase 5 fields: what the records do not hold stays None
+                qty_filled="0.004", entry_fee=None, funding=0.0, stop_id=None, entry_time=None)            # Phase 5 fields: what the records do not hold stays None
     assert out == [dict(base, id=TID, sl=45685.2, stop_confirmed=True), dict(base, id="E-5", sl=None, stop_confirmed=False)]
     full = tg.trades_from_legs({"1:BTC": dict(leg, ids=dict(E=TID, S="S" + TID[1:]), entry_fee=0.09, funding=-0.02)})[0]
     assert (full["stop_id"], full["entry_fee"], full["funding"]) == ("S" + TID[1:], 0.09, -0.02)

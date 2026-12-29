@@ -16,7 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PREFIX = "V2_"
 ENV_FILE, CONFIG_FILE = ".env.v2", "config/v2.toml"
-SECRET_NAMES = ("V2_BINANCE_DEMO_API_KEY", "V2_BINANCE_DEMO_API_SECRET")
+AI_TOKEN_NAME, AI_KEY_NAME, AI_URL_NAME = "V2_ANTHROPIC_AUTH_TOKEN", "V2_ANTHROPIC_API_KEY", "V2_ANTHROPIC_BASE_URL"
+SECRET_NAMES = ("V2_BINANCE_DEMO_API_KEY", "V2_BINANCE_DEMO_API_SECRET", AI_TOKEN_NAME, AI_KEY_NAME)
 DEFAULT_PORT, V1_PORT = 8766, 8765
 DEFAULT_STATE_DIR = "state_v2"
 
@@ -55,6 +56,19 @@ def check_port(port: int) -> int:
     return port
 
 
+def drop_ambient_ai_env() -> list[str]:
+    """Take every ANTHROPIC_... variable out of THIS process's environment and return their names (never a value).
+
+    Version 2 reads only V2_... names. The AI provider's library, however, also reads plain ANTHROPIC_... names on its own, for example
+    ANTHROPIC_CUSTOM_HEADERS, which can add headers to every request and even replace the credential. Such variables belong to other
+    programs on the machine (the Claude Code terminal program sets some). The bot has no use for any of them, so they are removed for
+    good before the library is loaded; the V2_... names are not touched."""
+    names = sorted(n for n in os.environ if n.upper().startswith("ANTHROPIC_"))
+    for n in names:
+        os.environ.pop(n, None)
+    return names
+
+
 def _secret_values() -> list[str]:
     return [v for n in SECRET_NAMES if (v := os.environ.get(n)) and len(v) >= 4]
 
@@ -83,7 +97,7 @@ def setup_logging(level: int = logging.INFO) -> None:
     root = logging.getLogger()
     root.handlers[:] = [h]
     root.setLevel(level)
-    for n in ("httpx", "httpcore"):          # their INFO lines contain full request URLs
+    for n in ("httpx", "httpcore", "httpx2", "anthropic"):          # their INFO lines contain full request URLs
         logging.getLogger(n).setLevel(logging.WARNING)
 
 
@@ -142,7 +156,24 @@ class ManageConfig:
                    recent_candles=num("recent_candles", 1, 200, whole=True))
 
 
-AI_MODES = ("off", "mock")          # a real model is not part of this version: any other word stops the start
+AI_MODES = ("off", "mock", "real")  # any other word stops the start. "real" asks Claude; it is never replaced by the mock
+AI_PROVIDERS = ("anthropic",)
+AI_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def check_ai_url(url: str) -> str:
+    """'' (the provider's own address) or an https address of an approved gateway. Never an address with a name and password in it."""
+    from urllib.parse import urlsplit
+
+    url = (url or "").strip()
+    if not url:
+        return ""
+    u = urlsplit(url)
+    if u.scheme != "https" or not u.hostname or u.username or u.password or u.query or u.fragment:
+        raise ValueError("the AI address must be a plain https address (no name, password or query in it)")
+    if "binance" in u.hostname.lower():
+        raise ValueError("the AI address must not be a Binance address")
+    return url.rstrip("/")
 
 
 @dataclass(frozen=True)
@@ -174,6 +205,31 @@ class AIConfig:
     pause_minutes: float = 30.0              # ... and no question is sent for this long
     breakeven_slippage: float = 0.0005       # allowance for a stop filling worse than its price (a share of the price). An estimate
     funding_max_age_seconds: float = 900.0   # funding counts as known only if the bot read it from Binance within this time
+    # ---- Phase 6: real Claude, and acting on a checked decision ----
+    provider: str = "anthropic"
+    base_url: str = ""                       # '' = the provider's own address; or the https address of an approved gateway. Not a secret
+    model: str = "claude-opus-5-6"
+    effort: str = "medium"                   # how hard the model thinks: low, medium, high, xhigh, max. Higher costs more
+    max_output_tokens: int = 3000            # thinking and answer together; also the worst case the budget reserves for
+    structured_output: bool = True           # ask the provider to hold the answer to the JSON format (Python checks it again anyway)
+    price_in_per_mtok: float = 4.0           # USD per million input tokens of `model`, for the cost record
+    price_out_per_mtok: float = 20.0         # USD per million output tokens
+    max_calls_per_trade_per_day: int = 10    # hard limit of questions about one trade in one UTC day. Never above 10
+    target_calls_per_trade_per_day: int = 6  # from this many on, only the important triggers are still asked about
+    max_answer_chars: int = 8000             # a longer answer is rejected unread
+    history_decisions: int = 8               # how many earlier decisions about the trade go into a question
+    execute: bool = False                    # False = decisions are only recorded. True = Python acts on a checked decision (real mode only)
+    reconcile_max_age_seconds: float = 90.0  # acting needs a clean comparison with Binance not older than this
+    max_clock_offset_seconds: float = 2.0    # acting needs this machine's clock within this of Binance's clock
+    clock_max_age_seconds: float = 120.0     # ... measured not longer ago than this
+    stop_must_clear_breakeven: bool = True   # a new stop on the losing side of breakeven WITH costs is refused, even if it is better than the old
+
+    @property
+    def acts(self) -> bool:
+        """May a checked decision change anything on the exchange (a stop, an exit, a longer holding time)? Only when execute is on
+        AND the advisor is the real one. The mock's fixed test rules are never carried out; with execute off nothing is, by anyone.
+        This is the ONE place that says so: the decision layer, the actor, the hold policy and the start script all ask here."""
+        return bool(self.execute) and self.mode == "real"
 
     @classmethod
     def from_config(cls, m: dict | None) -> "AIConfig":
@@ -182,8 +238,28 @@ class AIConfig:
         if unknown:
             raise ValueError(f"config [ai]: unknown setting(s) {', '.join(unknown)}")
         mode = m.get("mode", d.mode)
-        if mode not in AI_MODES:
-            raise ValueError(f"config [ai] mode = {mode!r}: only {' or '.join(repr(x) for x in AI_MODES)} exist in this version. Real AI calls are not enabled")
+        if not isinstance(mode, str) or mode not in AI_MODES:
+            raise ValueError(f"config [ai] mode = {mode!r}: must be one of {', '.join(repr(x) for x in AI_MODES)}")
+
+        def word(name, allowed=None):
+            v = m.get(name, getattr(d, name))
+            if not isinstance(v, str) or (allowed is not None and v not in allowed) or len(v) > 200:
+                raise ValueError(f"config [ai] {name} = {v!r}: must be " + ("one of " + ", ".join(allowed) if allowed else "text"))
+            return v
+
+        def flag(name):
+            v = m.get(name, getattr(d, name))
+            if not isinstance(v, bool):
+                raise ValueError(f"config [ai] {name} = {v!r}: must be true or false")
+            return v
+
+        model = word("model")
+        if not model or not all(ch.isalnum() or ch in "-._:@/" for ch in model):
+            raise ValueError(f"config [ai] model = {model!r}: not a model name")
+        try:
+            url = check_ai_url(word("base_url"))
+        except ValueError as e:
+            raise ValueError(f"config [ai] base_url: {e}") from e
 
         def num(name, low, high, whole=False):
             v = m.get(name, getattr(d, name))
@@ -199,9 +275,57 @@ class AIConfig:
                   reserve_per_call_usd=num("reserve_per_call_usd", 0, 100), inline_wait_seconds=num("inline_wait_seconds", 0, 1),
                   max_in_flight=num("max_in_flight", 1, 20, whole=True), max_stuck_workers=num("max_stuck_workers", 1, 10, whole=True),
                   pause_after_failures=num("pause_after_failures", 1, 20, whole=True), pause_minutes=num("pause_minutes", 1, 1440),
-                  breakeven_slippage=num("breakeven_slippage", 0, 0.05), funding_max_age_seconds=num("funding_max_age_seconds", 60, 86400))
+                  breakeven_slippage=num("breakeven_slippage", 0, 0.05), funding_max_age_seconds=num("funding_max_age_seconds", 60, 86400),
+                  provider=word("provider", AI_PROVIDERS), base_url=url, model=model, effort=word("effort", AI_EFFORTS),
+                  max_output_tokens=num("max_output_tokens", 200, 32000, whole=True), structured_output=flag("structured_output"),
+                  price_in_per_mtok=num("price_in_per_mtok", 0, 1000), price_out_per_mtok=num("price_out_per_mtok", 0, 1000),
+                  max_calls_per_trade_per_day=num("max_calls_per_trade_per_day", 1, 10, whole=True),
+                  target_calls_per_trade_per_day=num("target_calls_per_trade_per_day", 1, 10, whole=True),
+                  max_answer_chars=num("max_answer_chars", 200, 100000, whole=True), history_decisions=num("history_decisions", 0, 50, whole=True),
+                  execute=flag("execute"), reconcile_max_age_seconds=num("reconcile_max_age_seconds", 5, 600),
+                  max_clock_offset_seconds=num("max_clock_offset_seconds", 0.1, 30), clock_max_age_seconds=num("clock_max_age_seconds", 10, 3600),
+                  stop_must_clear_breakeven=flag("stop_must_clear_breakeven"))
         if not out.mock_stop_m1 <= out.mock_stop_m2 <= out.mock_stop_m3:
             raise ValueError("config [ai] mock_stop_m1, mock_stop_m2, mock_stop_m3 must not fall")
+        if out.target_calls_per_trade_per_day > out.max_calls_per_trade_per_day:
+            raise ValueError("config [ai] target_calls_per_trade_per_day must not be above max_calls_per_trade_per_day")
+        return out
+
+
+@dataclass(frozen=True)
+class HoldConfig:
+    """Staying in a trade past the normal 24-hour limit. Only ever with a fresh, checked decision of the real advisor for each period,
+    and never past `absolute_max_hours`. Off = every trade is closed at the normal limit, as before."""
+    extension_enabled: bool = False
+    min_profit: float = 0.02                 # price return from the real fill price that an extended trade must have, and keep
+    period_hours: float = 4.0                # one extension lasts this long; then a new decision is needed
+    review_lead_minutes: float = 45.0        # the advisor is asked this long before a limit is reached
+    decision_max_age_minutes: float = 60.0   # an extension needs a decision not older than this
+    absolute_max_hours: float = 72.0         # no trade is held longer than this, whatever the advisor says
+
+    @classmethod
+    def from_config(cls, m: dict | None, normal_limit: float = 24.0) -> "HoldConfig":
+        m, d = dict(m or {}), cls()
+        unknown = sorted(set(m) - set(cls.__dataclass_fields__))
+        if unknown:
+            raise ValueError(f"config [hold]: unknown setting(s) {', '.join(unknown)}")
+
+        def num(name, low, high):
+            v = m.get(name, getattr(d, name))
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not low <= v <= high:
+                raise ValueError(f"config [hold] {name} = {v!r}: must be a number from {low} to {high}")
+            return float(v)
+
+        on = m.get("extension_enabled", d.extension_enabled)
+        if not isinstance(on, bool):
+            raise ValueError(f"config [hold] extension_enabled = {on!r}: must be true or false")
+        out = cls(extension_enabled=on, min_profit=num("min_profit", 0.0001, 0.5), period_hours=num("period_hours", 0.5, 24),
+                  review_lead_minutes=num("review_lead_minutes", 5, 240), decision_max_age_minutes=num("decision_max_age_minutes", 1, 240),
+                  absolute_max_hours=num("absolute_max_hours", 1, 720))
+        if out.absolute_max_hours < normal_limit:
+            raise ValueError(f"config [hold] absolute_max_hours = {out.absolute_max_hours:g}: must not be below the normal limit of {normal_limit:g} hours")
+        if out.review_lead_minutes >= out.period_hours * 60:
+            raise ValueError("config [hold] review_lead_minutes must be shorter than one period")
         return out
 
 
@@ -221,10 +345,31 @@ class LiveSettings:
     demo_spot_url: str = ""
     state_dir: Path = field(default_factory=lambda: ROOT / (os.environ.get(PREFIX + "STATE_DIR") or DEFAULT_STATE_DIR))
     manage: ManageConfig = field(default_factory=ManageConfig)      # Phase 3: tracking and triggers (log only)
-    ai: AIConfig = field(default_factory=AIConfig)                  # Phase 4: mock advisor + validation (records only)
+    ai: AIConfig = field(default_factory=AIConfig)                  # the advisor (off, mock or real Claude), its limits, and whether Python acts
+    hold: HoldConfig = field(default_factory=HoldConfig)            # staying past 24 hours (only with real Claude's decision)
+    ai_base_url: str = ""                                           # the address the real advisor is reached at ('' = the provider's own)
     # secrets are kept out of repr/eq so they can never leak through printing or comparison
     _key: str = field(default="", repr=False, compare=False)
     _secret: str = field(default="", repr=False, compare=False)
+    _ai_token: str = field(default="", repr=False, compare=False)
+    _ai_key: str = field(default="", repr=False, compare=False)
+
+    @property
+    def ai_configured(self) -> bool:
+        """Is there exactly one credential for the real advisor? (Both at once is a mistake nobody should have to guess about.)"""
+        return bool(self._ai_token) != bool(self._ai_key)
+
+    def ai_problem(self) -> str:
+        """Why real mode cannot start ('' = it can). Names only, never a value."""
+        if self._ai_token and self._ai_key:
+            return f"both {AI_TOKEN_NAME} and {AI_KEY_NAME} are set; set exactly one"
+        if not (self._ai_token or self._ai_key):
+            return f"neither {AI_TOKEN_NAME} nor {AI_KEY_NAME} is set (in .env.v2 or the environment)"
+        return ""
+
+    def ai_credentials(self) -> dict:
+        """Only for the real advisor's client. Never put the result in a log, UI, record or response."""
+        return dict(auth_token=self._ai_token or None, api_key=self._ai_key or None, base_url=self.ai_base_url or None)
 
     @property
     def keys_configured(self) -> bool:
@@ -264,7 +409,11 @@ class LiveSettings:
             demo_spot_url=e("BINANCE_DEMO_SPOT_URL"),
             state_dir=ROOT / e("STATE_DIR", state.get("dir", DEFAULT_STATE_DIR)),
             manage=ManageConfig.from_config(cfg.get("manage")),
-            ai=AIConfig.from_config(cfg.get("ai")),
+            ai=(ai := AIConfig.from_config(cfg.get("ai"))),
+            hold=HoldConfig.from_config(cfg.get("hold")),
+            ai_base_url=check_ai_url(e("ANTHROPIC_BASE_URL", ai.base_url)),
+            _ai_token=e("ANTHROPIC_AUTH_TOKEN"),
+            _ai_key=e("ANTHROPIC_API_KEY"),
             _key=e("BINANCE_DEMO_API_KEY"),
             _secret=e("BINANCE_DEMO_API_SECRET"),
         )

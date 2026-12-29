@@ -227,11 +227,14 @@ def test_a_read_that_took_too_long_marks_nothing(tmp_path, takes, fresh, alive, 
 
 @pytest.mark.parametrize("answer", [dict(decision="HOLD"), dict(decision="UPDATE_STOP_LOSS", stop_price=96.0), dict(decision="EXIT"), "not json"],
                          ids=["hold", "unsafe stop", "exit before 4h", "bad json"])
-def test_the_exchange_is_not_read_for_an_answer_that_changes_nothing(tmp_path, answer):
+def test_an_answer_that_changes_nothing_gets_no_mark_and_hold_or_garbage_not_even_a_read(tmp_path, answer):
+    """Phase 6: the stop is read by the side worker as soon as an answer ASKS for a change, before Python has judged it (so the loop
+    never waits for Binance). A read for an answer that is then refused is harmless: it is a GET, and no mark comes of it."""
     e = setup5(tmp_path, Scripted(answer))
     look(e, T1, 101.2)
     (r,) = lines(tmp_path)
-    assert e.rows.calls == [] and r["actionable"] is False and r["valid_until"] is None and r["stop_seen"] is None and not sc.mark_alive(r, 0.0)
+    assert (e.rows.calls == []) is (answer == "not json" or answer["decision"] == "HOLD")
+    assert r["actionable"] is False and r["valid_until"] is None and r["stop_seen"] is None and not sc.mark_alive(r, 0.0)
 
 
 def test_an_accepted_exit_is_checked_the_same_way(tmp_path):
@@ -271,13 +274,13 @@ def test_a_failed_read_is_not_actionable_and_stops_nothing(tmp_path):
 
 
 @pytest.mark.parametrize("block", ["the last reconciliation was not clean", "no reconciliation has run yet"])
-def test_while_reconciliation_is_not_clean_nothing_is_actionable_and_the_exchange_is_not_asked(tmp_path, block):
+def test_while_reconciliation_is_not_clean_nothing_is_actionable(tmp_path, block):
     e = setup5(tmp_path, Scripted(UPDATE))
     e.state["block"] = block
     look(e, T1, 101.2)
     (r,) = lines(tmp_path)
     assert r["outcome"] == "accepted" and r["actionable"] is False and r["actionable_code"] == "safety_block" and r["actionable_why"] == block
-    assert e.rows.calls == []
+    assert r["stop_seen"] is None and r["valid_until"] is None                # (the side worker's read, if any, is not even looked at)
 
 
 def test_a_halt_that_comes_during_the_stop_read_still_blocks_the_mark(tmp_path):
@@ -290,14 +293,14 @@ def test_a_halt_that_comes_during_the_stop_read_still_blocks_the_mark(tmp_path):
     e.rows._signed = read_then_halt
     look(e, T1, 101.2)
     (r,) = lines(tmp_path)
-    assert r["actionable"] is False and r["actionable_code"] == "safety_block" and r["stop_seen"] is not None
+    assert r["actionable"] is False and r["actionable_code"] == "safety_block"      # Phase 6: the read is over before the safety state is looked at
 
 
 def test_without_a_safety_view_or_with_a_broken_one_nothing_is_actionable(tmp_path):
     e = setup5(tmp_path / "a", Scripted(UPDATE), safety=None)
     look(e, T1, 101.2)
     (r,) = lines(tmp_path / "a")
-    assert r["outcome"] == "accepted" and r["actionable"] is False and r["actionable_code"] == "safety_block" and e.rows.calls == []
+    assert r["outcome"] == "accepted" and r["actionable"] is False and r["actionable_code"] == "safety_block" and r["stop_seen"] is None
     e = setup5(tmp_path / "b", Scripted(UPDATE), safety=lambda: 1 / 0)       # unreadable counts as halted: not even a question is sent
     look(e, T1, 101.2)
     assert lines(tmp_path / "b", None) == [] and "halted" in e.layer.deferred
@@ -328,7 +331,7 @@ def test_an_answer_that_arrives_during_a_halt_is_thrown_away_and_not_asked_again
     look(e, T1 + 20 * SEC, 101.2)
     (r,) = lines(tmp_path)
     assert r["outcome"] == "rejected" and r["code"] == "halted" and r["actionable"] is False and r["decision"] is None and r["stop_kept"] == 97.0
-    assert e.rows.calls == [] and json.loads(r["raw"])["decision"] == "UPDATE_STOP_LOSS"        # what it said is kept for the record, nothing more
+    assert r["stop_seen"] is None and json.loads(r["raw"])["decision"] == "UPDATE_STOP_LOSS"     # what it said is kept for the record, nothing more
     e.state.update(halted=False, block="")
     look(e, T1 + 20 * MIN, 101.2)
     assert len(lines(tmp_path)) == 1 and len(hang.asked) == 1
@@ -344,7 +347,7 @@ def test_the_stop_changed_while_the_advisor_was_thinking(tmp_path):
     moved = dict(e.trade, sl=98.0)                                            # the records now hold a different confirmed stop
     look(e, T1 + 20 * SEC, 101.2, moved)
     (r,) = lines(tmp_path)
-    assert r["outcome"] == "rejected" and r["actionable"] is False and e.rows.calls == [] and r["stop_kept"] == 98.0
+    assert r["outcome"] == "rejected" and r["actionable"] is False and r["stop_seen"] is None and r["stop_kept"] == 98.0
 
 
 def test_no_mark_is_ever_alive_for_a_record_that_is_not_an_accepted_unexecuted_decision():

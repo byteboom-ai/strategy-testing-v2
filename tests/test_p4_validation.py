@@ -189,23 +189,30 @@ def test_checking_never_raises_whatever_comes_in():
 
 
 # ====================================================================== settings
-def test_only_off_and_mock_exist():
-    assert AIConfig().mode == "off" and LiveSettings().ai.mode == "off"
+def test_only_off_mock_and_real_exist():
+    assert AIConfig().mode == "off" and LiveSettings().ai.mode == "off" and AIConfig().execute is False
     assert AIConfig.from_config(dict(mode="mock")).mode == "mock" and AIConfig.from_config(None).mode == "off"
-    for word in ("real", "live", "claude", "anthropic", "on", "MOCK", "", None, True, 1):
-        with pytest.raises(ValueError, match="Real AI calls are not enabled"):
+    assert AIConfig.from_config(dict(mode="real")).mode == "real"             # Phase 6
+    for word in ("live", "claude", "anthropic", "on", "MOCK", "REAL", "", None, True, 1):
+        with pytest.raises(ValueError, match="must be one of"):
             AIConfig.from_config(dict(mode=word))
 
 
-def test_the_shipped_config_is_mock_with_the_documented_numbers():
+def test_the_shipped_config_is_off_with_the_documented_numbers():
+    import dataclasses
+
     c = AIConfig.from_config(load_config()["ai"])
-    assert c == AIConfig(mode="mock") and c.min_stop_gap == 0.002 and c.max_answer_age_seconds == 60 and c.daily_budget_usd == 2.0
+    assert c.mode == "off" and c.execute is False and c.min_stop_gap == 0.002 and c.max_answer_age_seconds == 60
+    assert c.daily_budget_usd == 1.0 and c.timeout_seconds == 45 and c.max_calls_per_trade_per_day == 10 and c.stop_must_clear_breakeven is True
+    assert dataclasses.replace(c, daily_budget_usd=2.0, timeout_seconds=20.0) == AIConfig(mode="off")       # everything else is the built-in default
 
 
 @pytest.mark.parametrize("bad", [
     dict(daily_budget_usd=-1), dict(daily_budget_usd="2"), dict(timeout_seconds=0), dict(max_answer_age_seconds=0), dict(min_stop_gap=0), dict(min_stop_gap=0.5),
     dict(max_reason_chars=5), dict(max_reason_chars=50.5), dict(mock_cost_per_call=-0.1), dict(mock_stop_m2=0.0, mock_stop_m1=0.01), dict(mock_stop_m3=True),
-    dict(model="claude-opus-5-6"), dict(api_key="x"),
+    dict(model="not a model!"), dict(api_key="x"), dict(auth_token="x"), dict(effort="extreme"), dict(provider="other"), dict(execute="yes"),
+    dict(base_url="http://insecure.example"), dict(base_url="https://user:pw@gw.example"), dict(max_calls_per_trade_per_day=11),
+    dict(target_calls_per_trade_per_day=8, max_calls_per_trade_per_day=6), dict(reconcile_max_age_seconds=1), dict(max_clock_offset_seconds=0),
 ])
 def test_a_wrong_ai_setting_stops_the_start(bad):
     with pytest.raises(ValueError, match=r"config \[ai\]"):

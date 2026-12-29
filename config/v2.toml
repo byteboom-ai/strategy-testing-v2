@@ -15,8 +15,8 @@ dryrun_assumed_equity = 5000
 [state]
 dir = "state_v2"                # relative to the project folder; Version 1 uses "state"
 
-# Phase 3: trade management. LOG ONLY - these numbers decide when a trigger is written to state_v2/triggers.jsonl.
-# Nothing here can move a stop, close a trade or send an order.
+# Trade management: these numbers decide WHEN the advisor is asked about an open trade (a trigger, written to state_v2/triggers.jsonl).
+# A trigger is a reason to look again, never an instruction: +1%, +2%, +3% do not move a stop or close a trade by themselves.
 [manage]
 enabled = true
 milestones = [0.01, 0.02, 0.03] # profit (price move in the trade's favour from the real fill price) recorded once each
@@ -33,13 +33,38 @@ minute_candles = true           # read demo 1-minute candles to catch moves betw
 minute_timeout_seconds = 5
 recent_candles = 24             # 1h candles included in the picture of a trigger
 
-# Phase 4: a MOCK advisor answers each trigger; Python checks the answer. RECORDS ONLY - an accepted decision is written to
-# state_v2/decisions.jsonl as "would do". It never moves a stop, closes a trade or sends an order. No real AI call exists yet.
+# The advisor. It answers each trigger with HOLD, UPDATE_STOP_LOSS or EXIT; Python checks the answer and writes it to
+# state_v2/decisions.jsonl. The advisor never has Binance keys and never sends an order.
 [ai]
-mode = "mock"                   # "off" or "mock". Anything else stops the start: real AI calls are not enabled in this version
-daily_budget_usd = 2.0          # no call once today's recorded cost would pass this
-timeout_seconds = 20            # a slower answer is thrown away and counts as a technical failure
+mode = "off"                    # "off"  = no advisor: stops, signal exits and the 24-hour close work as always
+                                # "mock" = fixed test rules, NOT Claude (for testing the machinery without cost)
+                                # "real" = Claude. Needs V2_ANTHROPIC_AUTH_TOKEN or V2_ANTHROPIC_API_KEY in .env.v2; without it the
+                                #          bot refuses to start. It is never replaced by the mock.
+execute = false                 # false = decisions are only recorded: no stop moves, no trade is closed on them, and no trade is held
+                                #         past 24 hours. true (only with mode = "real") = Python ACTS on a decision that passed every
+                                #         check: it moves the stop (existing cancel-first replacement), closes that one trade (existing
+                                #         exit), or lets it stay past 24 hours under [hold]. The mock's decisions are never carried out.
+provider = "anthropic"
+base_url = ""                   # "" = the provider's own address. Or the https address of an approved gateway (not a secret;
+                                # V2_ANTHROPIC_BASE_URL wins over this)
+model = "claude-opus-5-6"
+effort = "medium"               # how hard the model thinks: low, medium, high, xhigh, max. Higher costs more and takes longer
+max_output_tokens = 3000        # thinking and answer together; also the worst case the budget reserves for each question
+structured_output = true        # ask the provider to hold the answer to the JSON format (Python checks it again in any case)
+price_in_per_mtok = 4.0         # USD per million input tokens of the model above, for the cost record. Change it with the model
+price_out_per_mtok = 20.0       # USD per million output tokens
+daily_budget_usd = 1.0          # no question is sent once today's recorded cost plus the worst case of that question would pass this
+max_calls_per_trade_per_day = 10    # hard limit of questions about one trade in one UTC day (never above 10)
+target_calls_per_trade_per_day = 6  # from this many on, only important triggers are asked about (milestone, pullback, adverse move,
+                                    # near the stop, holding-time review)
+timeout_seconds = 45            # a slower answer is thrown away and counts as a technical failure (tried once more after the cooldown)
 max_answer_age_seconds = 60     # an older answer is rejected
+max_answer_chars = 8000         # a longer answer is rejected unread
+history_decisions = 8           # how many earlier decisions about the trade go into a question
+reconcile_max_age_seconds = 90  # acting needs a clean comparison with Binance whose exchange reading is not older than this
+max_clock_offset_seconds = 2.0  # acting needs this machine's clock within this of Binance's clock ...
+clock_max_age_seconds = 120     # ... measured not longer ago than this
+stop_must_clear_breakeven = true    # a new stop that is better than the old but still on the losing side of breakeven WITH costs is refused
 min_stop_gap = 0.002            # a proposed stop must stay this share of the price away from the current demo price.
                                 # A first value for testing, NOT a distance that is safe in every market.
 max_reason_chars = 300
@@ -48,8 +73,8 @@ mock_stop_m1 = 0.0              # mock rule at +1%: stop at entry + this share, 
 mock_stop_m2 = 0.01             # mock rule at +2%: stop at entry +1% (same limit)
 mock_stop_m3 = 0.02             # mock rule at +3%: stop at entry +2% (same limit)
 
-# Phase 5: what would make a decision safe to act on. STILL RECORDS ONLY: nothing acts on an "actionable" mark.
-stop_fresh_seconds = 5          # after an accepted answer the stop is read from Binance DEMO; an older reading does not count. Max 5
+# What makes a decision safe to act on. The mark alone never acts: with execute = true, Python checks everything again first.
+stop_fresh_seconds = 5          # after an answer that asks for a change the stop is read from Binance DEMO; an older reading does not count. Max 5
 actionable_seconds = 5          # an "actionable" mark ends this long after that read was started. Max 5
 reserve_per_call_usd = 0.0      # charged to the daily budget before a question is sent; replaced by the real cost once the answer
                                 # is recorded. A question whose answer is lost (crash, timeout) stays charged at this amount
@@ -60,3 +85,15 @@ pause_after_failures = 3        # this many technical failures in a row ...
 pause_minutes = 30              # ... and no question is sent for this long
 breakeven_slippage = 0.0005     # allowance for a stop filling worse than its price. An estimate, not a promise
 funding_max_age_seconds = 900   # funding counts as known only if the bot read it from Binance within this time
+
+# Staying in a trade past the normal 24-hour limit. Only with [ai] mode = "real" AND execute = true (with execute = false every trade
+# is closed at 24 hours and no review is asked for). Claude is asked shortly before the limit, and the
+# trade stays for ONE period only if Claude's checked answer says keep it AND the trade is in profit by min_profit AND its confirmed
+# stop is at or beyond breakeven with costs AND reconciliation is clean and recent. Otherwise it is closed at the limit as always.
+[hold]
+extension_enabled = true        # false = every trade is closed at 24 hours, whatever the advisor says
+min_profit = 0.02               # price return from the real fill price (1x) an extended trade must have, and keep
+period_hours = 4                # one extension lasts this long; then a new decision is needed
+review_lead_minutes = 45        # Claude is asked this long before a limit is reached
+decision_max_age_minutes = 60   # an extension needs a decision not older than this
+absolute_max_hours = 72         # no trade is held longer than this, whatever the advisor says

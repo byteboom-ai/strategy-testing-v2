@@ -144,18 +144,20 @@ def test_nothing_reads_the_decision_log_to_act_on_it():
     assert sorted(set(users) - {"run_live.py"}) == ["advisor.py", "tracking.py"]                  # run_live only prints the file's name
 
 
-def test_the_stop_moving_code_is_still_called_from_nowhere_in_the_bot():
+def test_the_stop_moving_code_is_called_from_one_place_only():
     callers = [f.name for f in sorted(SRC.glob("*.py")) if "replace_stop(" in f.read_text(encoding="utf-8")]
-    assert callers == ["executor.py"]                                     # only its own definition; the Phase 2 test script is not part of the bot
+    assert callers == ["ai_actions.py", "executor.py"]                    # Phase 6: the actor, after its own checks. Nothing else, and not the advisor
     assert "replace_stop" not in (ROOT / "scripts" / "run_live.py").read_text(encoding="utf-8")
 
 
-def test_the_only_advisor_in_the_code_is_the_mock_and_run_live_builds_it_only_in_mock_mode():
+def test_the_advisors_in_the_code_are_the_mock_and_real_claude_and_run_live_builds_exactly_the_one_asked_for():
     tree = ast.parse((SRC / "advisor.py").read_text(encoding="utf-8"))
     classes = [n.name for n in tree.body if isinstance(n, ast.ClassDef)]
     assert classes == ["MockAdvisor", "_Flight", "DecisionLayer"]                  # _Flight is one waiting question, not an advisor
     text = (ROOT / "scripts" / "run_live.py").read_text(encoding="utf-8")
-    assert 'if s.ai.mode == "mock":' in text and text.count("MockAdvisor(") == 1 and "Advisor(" not in text.replace("MockAdvisor(", "")
+    assert text.count("MockAdvisor(") == 1 and "Advisor(" not in text.replace("MockAdvisor(", "") and text.count("advisor = build(s)") == 1
+    real = ast.parse((SRC / "claude_advisor.py").read_text(encoding="utf-8"))
+    assert [n.name for n in real.body if isinstance(n, ast.ClassDef)] == ["AdvisorFailure", "RealAdvisor", "_Paid"]
 
 
 def test_the_three_words_are_all_there_is():

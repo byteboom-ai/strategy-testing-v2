@@ -386,16 +386,20 @@ def test_a_closed_trade_is_not_asked_about(tmp_path):
     assert len(adv.asked) == 1 and len(decisions(tmp_path)) == 1
 
 
-def test_one_question_per_trade_per_cycle_and_none_is_lost(tmp_path):
+def test_triggers_owed_at_the_same_time_become_one_question_and_none_is_lost(tmp_path):
+    """Phase 6 (cost): two triggers of one trade that are owed at once are ONE question, about the newest, carrying the reasons of both.
+    The older one is recorded as combined into it. Nothing is dropped without a record, and nobody is asked twice about the same moment."""
     adv = Scripted()
     m, _ = setup(tmp_path, adv, cooldown=0)
     t = trade(sl=90.0)
     st = look(m, T1, 100.2, t)
     st["to_decide"] = [dict(trigger=f"{TID}:T7", attempt=1, not_before=None, reasons=[]), dict(trigger=f"{TID}:T8", attempt=1, not_before=None, reasons=[])]
     look(m, T1 + 20 * SEC, 100.2, t)
-    assert len(adv.asked) == 1
     look(m, T1 + 40 * SEC, 100.2, t)
-    assert [q["trigger"] for q in adv.asked] == [f"{TID}:T7", f"{TID}:T8"] and st["to_decide"] == []
+    assert [q["trigger"] for q in adv.asked] == [f"{TID}:T8"] and st["to_decide"] == []
+    by = {r["trigger"]: r for r in decisions(tmp_path)}
+    assert by[f"{TID}:T7"]["outcome"] == "skipped" and by[f"{TID}:T7"]["code"] == "merged" and f"{TID}:T8" in by[f"{TID}:T7"]["why"]
+    assert by[f"{TID}:T8"]["outcome"] == "accepted"
 
 
 # ====================================================================== off, and what the layer refuses to be
@@ -406,15 +410,18 @@ def test_with_the_mode_off_triggers_are_written_and_nothing_else(tmp_path):
     assert m.store.trades[TID]["to_decide"] == []
 
 
-def test_the_layer_cannot_be_built_for_anything_but_the_mock(tmp_path):
-    class Real:
+def test_the_layer_is_built_only_with_the_advisor_its_mode_names(tmp_path):
+    """Phase 6: a real mode exists now. What must still be impossible: mock mode with another advisor, real mode with the mock."""
+    class Other:
         name = "claude"
 
         def ask(self, request):
-            raise AssertionError("a real model must never be asked in this version")
-    with pytest.raises(ValueError, match="real AI calls are not enabled"):
-        ad.DecisionLayer(AIConfig(mode="mock"), tmp_path, Real(), lambda c: None, 4.0)
-    with pytest.raises(ValueError, match="only built in mock mode"):
+            raise AssertionError("an advisor the config did not ask for must never be asked")
+    with pytest.raises(ValueError, match="never swapped"):
+        ad.DecisionLayer(AIConfig(mode="mock"), tmp_path, Other(), lambda c: None, 4.0)
+    with pytest.raises(ValueError, match="never swapped"):
+        ad.DecisionLayer(AIConfig(mode="real"), tmp_path, ad.MockAdvisor(AIConfig()), lambda c: None, 4.0)
+    with pytest.raises(ValueError, match="only built in mock or real mode"):
         ad.DecisionLayer(AIConfig(mode="off"), tmp_path, ad.MockAdvisor(AIConfig()), lambda c: None, 4.0)
     assert not list(tmp_path.iterdir())
 
@@ -426,11 +433,11 @@ def test_a_broken_decision_recorder_does_not_stop_tracking_or_triggers(tmp_path,
     look(m, T1, 101.2, t)
     st = look(m, T1 + 20 * SEC, 102.2, t)
     assert [r["milestone"] for r in records(tmp_path, "milestone")] == ["M1", "M2"] and len(records(tmp_path, "trigger")) == 2
-    assert m.view()["ai"]["error"] and any("decision recording failed" in w for w in m.warnings) and len(st["to_decide"]) == 2     # still owed
+    assert m.view()["ai"]["error"] and any("decision recording failed" in w for w in m.warnings) and len(st["to_decide"]) == 1     # still owed (as ONE combined question)
     monkeypatch.undo()
     look(m, T1 + 40 * SEC, 102.2, t)
     look(m, T1 + 60 * SEC, 102.2, t)
-    assert [r["trigger"] for r in decisions(tmp_path)] == [f"{TID}:T1", f"{TID}:T2"] and m.view()["ai"]["error"] == ""
+    assert [(r["trigger"], r["code"]) for r in decisions(tmp_path)] == [(f"{TID}:T1", "merged"), (f"{TID}:T2", "")] and m.view()["ai"]["error"] == ""
 
 
 # ====================================================================== near the stop: the CONFIRMED stop of this moment

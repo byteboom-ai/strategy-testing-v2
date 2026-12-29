@@ -5,7 +5,8 @@ Rules (entries, stop-loss and holding times as in the backtest; Version 2 has NO
   * the stop-loss (1.5 x ATR) is active from the moment of entry, and only prices from after the entry fill can trigger it;
   * a signal exit is only allowed once 4h have passed, and only when a NEWER valid completed signal candle really switched the signal off
     (missing, old or damaged data is never read as "signal off", see _signal_off);
-  * whatever is still open after 24h is closed;
+  * whatever is still open after 24h is closed. (Phase 6, execution book only: a `hold_policy` may let a trade stay past that,
+    one period at a time; see extension.py. Without one, or when it is unsure, the trade is closed as always);
   * after a time / stop-loss exit the same signal may open a new trade from the NEXT hour on.
 
 Safety:
@@ -75,6 +76,7 @@ class Book:
         self._processed_set: set[str] = set()
         self.last_exit_slot: dict[str, str] = {}   # "sid:COIN" -> hour slot of the last non-signal exit
         self.started_at: str | None = None
+        self.hold_policy = None                    # extension.HoldPolicy or None. It can only postpone the time limit, nothing else
         self.load()
 
     # ------------------------------------------------------------------ persistence
@@ -152,6 +154,26 @@ class Book:
             self.broker = broker
         self.save()
         return True
+
+    def close_by_decision(self, key: str, now: pd.Timestamp, price: float | None, reason: str) -> bool:
+        """Close ONE position because a checked decision says so (Phase 6: an EXIT decision that Python checked, reason "ai"). The same path as every other
+        exit: the broker is told and sells that trade's own quantity. Re-entry follows the rule for stop-loss and time exits."""
+        if key not in self.positions:
+            return False
+        self._close(key, pd.Timestamp(now), float(price) if price is not None else None, reason)
+        self.save()
+        return True
+
+    def _time_exit(self, pos, now, px) -> str:
+        """The exit reason at or after the holding limit, or '' when a hold policy lets the trade stay. Anything unclear closes it."""
+        if self.hold_policy is None:
+            return "time"
+        try:
+            stay, reason = self.hold_policy.verdict(pos, now, px)
+            return "" if stay is True else (reason or "time")
+        except Exception:  # noqa: BLE001
+            log.exception("hold policy failed for %s: the trade is closed at its limit", pos.get("key"))
+            return "time"
 
     # ------------------------------------------------------------------ closing
     def _close(self, key: str, now: pd.Timestamp, price: float | None, reason: str) -> None:
@@ -264,7 +286,9 @@ class Book:
                 return "sl", float(price)
         px = float(price) if (prices_ok and price is not None) else None
         if self.cfg.max_hold_hours is not None and held >= self.cfg.max_hold_hours - 1e-9:
-            return "time", px
+            reason = self._time_exit(pos, now, px)
+            if reason:
+                return reason, px
         if signal_off and (self.cfg.min_hold_hours is None or held >= self.cfg.min_hold_hours - 1e-9):
             return "signal", px
         return None, None

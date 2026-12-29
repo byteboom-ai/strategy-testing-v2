@@ -1,5 +1,6 @@
-"""Phase 3: decide WHEN an evaluation of an open trade would be needed, and write that down. LOG ONLY.
-(Phases 4 and 5 hang a mock advisor behind each trigger; its checked answers are recorded and nothing acts on them. See advisor.py.)
+"""Phase 3: decide WHEN an evaluation of an open trade would be needed, and write that down. THIS FILE ONLY RECORDS.
+(Phases 4 to 6 hang an advisor behind each trigger: the mock, or real Claude. Its checked answers are recorded by advisor.py. Nothing
+in this file acts on them; with [ai] execute = true, ai_actions.py may. Phase 6 adds one more reason to ask: a holding-time review.)
 
 Nothing here calls an AI, moves a stop, closes a trade or sends an order. The manager is given a read-only list of open trades,
 the Binance DEMO prices, the production 1-hour candles and (optionally) a function that reads demo 1-minute candles. It writes
@@ -67,6 +68,7 @@ def trades_from_legs(legs: dict) -> list[dict]:
                         entry_price=float(g["entry_price"]), fill_time=g["fill_time"], sl=float(g["sl_price"]) if g.get("sl_price") else None,
                         # Phase 5, for the breakeven price and the stop check. Copies; a figure the records do not hold stays None
                         qty_filled=str(g["qty"]), entry_fee=g.get("entry_fee"), funding=float(g.get("funding") or 0.0), stop_id=(g.get("ids") or {}).get("S"),
+                        entry_time=g.get("entry_time"),                        # the moment the holding time is counted from (Phase 6)
                         # confirmed = the stop order was accepted by Binance and no replacement of it is under way
                         stop_confirmed=bool(g.get("sl_price")) and (g.get("protect") or {}).get("S") == "NEW" and not g.get("replacing")))
     return out
@@ -89,9 +91,10 @@ def minute_fetcher(client):
 
 
 class Manager:
-    def __init__(self, cfg: ManageConfig, folder: Path, minute_fetch=None, decider=None):
+    def __init__(self, cfg: ManageConfig, folder: Path, minute_fetch=None, decider=None, hold=None):
         self.cfg, self.fetch = cfg, minute_fetch
-        self.decider = decider                     # advisor.DecisionLayer (Phase 4: mock answers, RECORDS ONLY) or None
+        self.decider = decider                     # advisor.DecisionLayer (the mock or real Claude; it only records) or None
+        self.hold = hold                           # extension.HoldPolicy or None: says when a holding-time review is due
         self.store = Store(folder)
         self._told: dict[str, set] = {}            # trade -> every event id a written trigger carried (exact, from the log)
         self.warnings: list[str] = []
@@ -132,6 +135,7 @@ class Manager:
                 self._observe(st, t, now, px, ind[coin])
                 self._hourly(st, t, ind[coin])
                 self._write_milestones(st, t)
+                self._hold_review(st, t, now, px)
                 self._emit(st, t, now, px, ind[coin], (candles_1h or {}).get(coin))
                 self._decide(st, t, now, px, ind[coin], (candles_1h or {}).get(coin))
             self._answers_for_closed_trades(now, live)
@@ -147,6 +151,34 @@ class Manager:
         except Exception as e:  # noqa: BLE001   (the price-based triggers go on without the indicators)
             self._warn(f"indicators failed ({type(e).__name__})")
             return dict(ready=False, why=f"indicator error ({type(e).__name__})")
+
+    def answers(self, now, trades: list[dict], prices, prices_ok: bool) -> None:
+        """Between two cycles: only look whether an answer that is awaited has arrived, and record it. Nothing is tracked, no trigger is
+        written and no new question is sent here."""
+        if not self.cfg.enabled or self.decider is None or not self.decider.flights:
+            return
+        refuse_production(prices)
+        now, before = _ts(now), json.dumps(self.store.trades, sort_keys=True)
+        try:
+            for t in trades:
+                st = self.store.trades.get(t["id"])
+                if st is not None and self.decider.waiting_for(t["id"]) is not None:
+                    self._decide(st, t, now, prices.get(t["coin"]) if prices_ok else None, None, None, only_collect=True)
+        finally:
+            if json.dumps(self.store.trades, sort_keys=True) != before:
+                self.store.save()
+
+    def _hold_review(self, st: dict, t: dict, now: pd.Timestamp, px=None) -> None:
+        """Phase 6: shortly before a trade's holding limit, one more reason to ask the advisor. One per period (fixed id)."""
+        if self.hold is None or self.decider is None:
+            return
+        try:
+            due = self.hold.review_due(t, now, px)
+        except Exception as e:  # noqa: BLE001   (no review = no extension: the trade is closed at its limit as always)
+            self._warn(f"holding-time review failed ({type(e).__name__})")
+            return
+        if due:
+            self._event(st, f"{st['id']}:HOLD:{due['n']}", "hold_review", "clock", now, **{k: v for k, v in due.items() if k != "n"}, period=due["n"])
 
     # ====================================================================== a trade is seen
     def _adopt(self, t: dict, now: pd.Timestamp) -> None:
@@ -411,7 +443,7 @@ class Manager:
             st["to_decide"].append(dict(trigger=rec["id"], attempt=1, not_before=None, reasons=rec["reasons"]))
         st.update(pending=[], seq=st["seq"] + 1, last_trigger_at=rec["time"])
 
-    def _decide(self, st: dict, t: dict, now: pd.Timestamp, px, ind: dict, df) -> None:
+    def _decide(self, st: dict, t: dict, now: pd.Timestamp, px, ind: dict | None, df, only_collect: bool = False) -> None:
         """Phases 4 and 5: let the (mock) advisor answer what is owed and RECORD the checked result. Nothing is done with the result here
         or anywhere else: no stop is moved, no trade is closed. The question goes to a side worker; this loop never waits for it longer
         than `inline_wait_seconds` and otherwise looks for the answer in a later cycle. A technical failure is tried once more after the
@@ -425,10 +457,23 @@ class Manager:
             if waiting is not None:                                  # asked in an earlier cycle: is the answer there?
                 q = next((q for q in st["to_decide"] if q["trigger"] == waiting), None)
                 rec = self.decider.collect(waiting, trade=t, trade_open=True, stop_now=confirmed_stop(t), price_now=float(px) if seen else None, **args)
+            elif only_collect:
+                return
             else:
-                q = next((q for q in st["to_decide"] if q["not_before"] is None or now >= _ts(q["not_before"])), None)
-                if q is None:
+                ready = [q for q in st["to_decide"] if q["not_before"] is None or now >= _ts(q["not_before"])]
+                if not ready:
                     return
+                q = ready[0]
+                first = [x for x in ready if x["attempt"] == 1]
+                if q["attempt"] == 1 and len(first) > 1:
+                    # several triggers of this trade are owed at once (the advisor was slow, paused or busy): ONE question, about the
+                    # newest, carrying every reason. The older ones are recorded as combined into it, and are not asked about.
+                    q, seen_ids = first[-1], set()
+                    for x in first[:-1]:
+                        self.decider.skip(trigger=x["trigger"], attempt=1, trade=t, reasons=x["reasons"], now=now, stop=confirmed_stop(t),
+                                          code="merged", why=f"combined into the newer question {q['trigger']}; not asked on its own")
+                        st["to_decide"].remove(x)
+                    q["reasons"] = [r for x in first for r in x["reasons"] if not (r.get("id") in seen_ids or seen_ids.add(r.get("id")))]
                 rec = self.decider.evaluate(trigger=q["trigger"], attempt=q["attempt"], trade=t, reasons=q["reasons"],
                                             picture=self._picture(st, t, now, px, ind, df), stop=confirmed_stop(t), price=float(px) if seen else None, **args)
             self.decider.error = ""
@@ -486,4 +531,5 @@ class Manager:
                      waiting=len(st["pending"]), triggers=st["seq"] - 1, rebuilt=bool(st["rebuilt"]))
                 for tid, st in self.store.trades.items() if not st.get("closed")]
         return dict(enabled=self.cfg.enabled, log_only=True, trades=rows, warnings=list(self.warnings), minute_candles_error=self.minute_error,
-                    last_trigger=self.last_trigger, ai=dict(mode="off") if self.decider is None else self.decider.view())
+                    last_trigger=self.last_trigger, ai=dict(mode="off") if self.decider is None else self.decider.view(),
+                    **({} if self.hold is None else dict(hold=self.hold.view())))
