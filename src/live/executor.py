@@ -113,6 +113,10 @@ def _slim(body) -> dict:
     return {k: body[k] for k in keep if isinstance(body, dict) and k in body}
 
 
+# a demo account takes a few seconds to show a change, so a reading started this soon after an order is not trusted
+SETTLE_SECONDS = 5.0
+
+
 class DemoExecutor:
     def __init__(self, folder: Path, cfg, rules: dict[str, SymbolRules], client_factory, state_dir: Path,
                  safety: SafetyGuard | None = None, marks=None, sleep=time.sleep, name: str = "exec"):
@@ -122,6 +126,7 @@ class DemoExecutor:
         self.legs_path = self.folder / f"{name}_legs.json"
         self.legs: dict[str, dict] = {}
         self.trades: list[dict] = []
+        self.last_write = 0.0                      # when the last order change was sent (wall clock)
         self._load()
         self.client: OrderClient = client_factory(self.gate)
         arm = load_arm(self.state_dir)
@@ -154,6 +159,11 @@ class DemoExecutor:
             raise ExecutionDisabled(f"{params.get('symbol')} is not an armed symbol")
         if kind == "entry" and self.safety is not None and self.safety.halted():
             raise ExecutionDisabled("trading is halted: no new entries")
+
+    def reading_is_current(self, ex: dict) -> bool:
+        """False if this exchange reading may be older than our own last order: comparing it would report false mismatches."""
+        started = ex.get("read_started")
+        return started is None or started >= self.last_write + SETTLE_SECONDS
 
     # ------------------------------------------------------------------ helpers
     def _order_result(self, ok: bool) -> None:
@@ -199,7 +209,10 @@ class DemoExecutor:
     def _send(self, cid, method, path, params, resolver):
         self.journal.update(cid, status="SENT", sent_at=_iso(self._now()))
         try:
-            body = self.client.request(method, path, params)
+            try:
+                body = self.client.request(method, path, params)
+            finally:
+                self.last_write = time.time()
         except ExecutionDisabled as e:
             self.journal.update(cid, status="BLOCKED", error=str(e))
             return "blocked", None
@@ -546,7 +559,10 @@ class DemoExecutor:
         if self.journal.get(cc) is None:
             self.journal.add(self._rec(self._now(), "cancel_protective", leg, params, "PLANNED") | dict(client_id=cc))
         try:
-            self.client.request("DELETE", ALGO, params)
+            try:
+                self.client.request("DELETE", ALGO, params)
+            finally:
+                self.last_write = time.time()
             leg["protect"][which] = "CANCELLED"
             self.journal.update(cc, status="ACK")
             self._save()

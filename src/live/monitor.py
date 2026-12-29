@@ -157,7 +157,7 @@ class Monitor:
             self._safety_tick()
             d = self.demo.state() if self.demo is not None else None
             e = d.get("exchange") if d else None
-            if e and e.get("ok") and d.get("checked_at") != self._reconciled_at:
+            if e and e.get("ok") and d.get("checked_at") != self._reconciled_at and ex.reading_is_current(e):
                 self.last_reconcile = ex.reconcile_and_repair(e, now)
                 self.safety.check_reconciliation(self.last_reconcile) if self.safety else None
                 self._reconciled_at = d.get("checked_at")

@@ -1130,3 +1130,32 @@ def test_corrections_overlay_changes_reporting_but_never_the_original_records(tm
     saved = json.loads(ex.legs_path.read_text())["trades"][-1]
     assert saved["entry_price"] == raw["entry_price"] and "corrected_from_exchange" not in saved       # ...and on disk
     assert ex.recent_trades()[0]["net_pnl"] == -1.5
+
+
+# ------------------------------------------------------------------ readings taken during our own orders
+def test_reading_from_before_or_during_our_orders_is_not_compared(tmp_path):
+    ex, fx, g = open_trade(tmp_path)
+    assert ex.last_write > 0
+    assert not ex.reading_is_current(dict(read_started=ex.last_write - 1))
+    assert not ex.reading_is_current(dict(read_started=ex.last_write + exm.SETTLE_SECONDS - 1))
+    assert ex.reading_is_current(dict(read_started=ex.last_write + exm.SETTLE_SECONDS))
+
+
+@pytest.mark.parametrize("age, halted", [(-1.0, False), (60.0, True)])
+def test_monitor_halts_on_a_mismatch_only_from_a_current_reading(tmp_path, age, halted):
+    ex, fx, g = open_trade(tmp_path)
+    exch = dict(fx.state(), ok=True, read_started=ex.last_write + age)
+    exch["positions"] = {("BTCUSDT", "LONG"): 9.0}
+
+    from src.live.monitor import Monitor
+    from tests.test_live_demo import _NoFeed
+
+    class Acct:
+        def state(self):
+            return dict(exchange=exch, checked_at=1.0, last_ok_at=None, futures={})
+
+    m = Monitor(settings(state_dir=tmp_path / "state"), feed=_NoFeed(), demo=Acct(), executor=ex, safety=g)
+    m._safety_tick = lambda: None
+    ex.step = lambda *a, **k: None
+    m._executor_cycle(T0, [], {}, {}, True)
+    assert bool(g.halted()) is halted

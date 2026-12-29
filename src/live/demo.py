@@ -332,7 +332,8 @@ class DemoAccount:
         exch = None
         if self.read_exchange and res["futures"]["ok"]:
             try:
-                exch = dict(ok=True, error="", **_exchange_state(self._client))
+                started = time.time()
+                exch = dict(ok=True, error="", read_started=started, **_exchange_state(self._client))
             except DemoError as e:
                 exch = dict(ok=False, error=e.message)
             except Exception as e:  # noqa: BLE001
