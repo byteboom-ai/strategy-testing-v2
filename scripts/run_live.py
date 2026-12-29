@@ -98,11 +98,25 @@ def main() -> int:
         if s.ai.mode == "mock":                              # Phase 4: fixed mock rules answer each trigger. RECORDS ONLY, no real AI call
             from src.live.advisor import DecisionLayer, MockAdvisor
 
+            from src.live.stop_check import StopReader, safety_block
+
+            # Phase 5. All four are read-only views: a GET-only demo client with a short timeout, the halt state and the last
+            # reconciliation, the fee rate, and the state of the funding bookkeeping. None of them can change a trade.
+            reader = StopReader(DemoClient(s, timeout=min(3.0, s.ai.stop_fresh_seconds)))
+            holder = {}
+
+            def safety_view():
+                block = safety_block(guard, lambda: getattr(holder.get("mon"), "last_reconcile", None))
+                return dict(halted=guard is None or guard.halted() is not None, block=block)
+
             decider = DecisionLayer(s.ai, s.state_dir, MockAdvisor(s.ai), lambda coin: getattr(rules.get(f"{coin}USDT"), "tick", None),
-                                    ExecConfig().min_hold_hours)
+                                    ExecConfig().min_hold_hours, reader=reader, safety=safety_view, exit_fee_rate=ExecConfig().fee_rate,
+                                    funding_state=lambda: dict(checked_until=execu.funding.get("checked_until"), error=execu.funding.get("error")))
             print("Mock advisor is ON: its checked answers are written to decisions.jsonl as 'would do'. Nothing is done with them.")
         manager = Manager(s.manage, s.state_dir, minute_fetcher(quick) if s.manage.minute_candles else None, decider=decider)
     mon = Monitor(s, demo=demo, dryrun=dry, safety=guard, executor=execu, demo_market=market, startup=startup, manager=manager)
+    if manager is not None and manager.decider is not None:
+        holder["mon"] = mon                                    # read only: the decision layer looks at the last reconciliation result
     if args.once and execu is not None:
         print("--once is not allowed while demo execution is on (it would trade). Start the dashboard normally instead.")
         return 1

@@ -4,6 +4,7 @@ Covered: the mock rules, technical failures (error, timeout, budget), the single
 answer, no duplicate record or duplicate question across restarts, and near-stop tracking that follows the CONFIRMED stop.
 """
 import json
+import threading
 from decimal import Decimal
 
 import pandas as pd
@@ -52,7 +53,8 @@ class Scripted:
 def setup(tmp_path, advisor=None, clock=None, cooldown=15, **ai):
     cfg = AIConfig(mode="mock", **ai)
     clock = clock or Clock()
-    layer = ad.DecisionLayer(cfg, tmp_path / "state", advisor or ad.MockAdvisor(cfg), lambda coin: Decimal("0.1"), 4.0, clock=clock, timer=clock)
+    layer = ad.DecisionLayer(cfg, tmp_path / "state", advisor or ad.MockAdvisor(cfg), lambda coin: Decimal("0.1"), 4.0, clock=clock, timer=clock,
+                             exit_fee_rate=0.0005, funding_state=lambda: dict(checked_until=T1.timestamp() * 1000, error=None))
     return tg.Manager(ManageConfig(cooldown_minutes=cooldown, pullback_without_atr=0.5), tmp_path / "state", None, decider=layer), layer
 
 
@@ -69,7 +71,7 @@ def decisions(tmp_path, kind="decision"):
 
 # ====================================================================== the mock rules
 @SIDES
-@pytest.mark.parametrize("profit, milestone, target", [(0.011, "M1", 0.0), (0.021, "M2", 0.01), (0.031, "M3", 0.02)])
+@pytest.mark.parametrize("profit, milestone, target", [(0.011, "M1", 0.002), (0.021, "M2", 0.01), (0.031, "M3", 0.02)])      # M1: breakeven WITH costs, on the 0.1 grid
 def test_mock_at_a_milestone_proposes_the_stop_and_it_is_only_written_down(tmp_path, d, profit, milestone, target):
     m, layer = setup(tmp_path)
     t = trade(d, sl=100 - 3 * d)
@@ -112,13 +114,20 @@ def test_mock_exits_on_weakness_only_in_profit_and_after_four_hours(tmp_path, mo
 
 def test_the_mock_answers_with_text_like_a_model_and_it_is_checked_like_any_other(tmp_path):
     cfg = AIConfig(mode="mock")
-    q = dict(trigger=TRG, reasons=[dict(type="milestone", milestone="M1")], stop=97.0, tick="0.1", min_hold_hours=4.0,
+    q = dict(trigger=TRG, reasons=[dict(type="milestone", milestone="M1")], stop=97.0, tick="0.1", min_hold_hours=4.0, breakeven=dict(ok=True, price=99.9),
              picture=dict(position=dict(side="long", entry_price=100.03, hours_held=1.0), observed=dict(profit=0.011)))
     a = ad.MockAdvisor(cfg).ask(q)
     assert isinstance(a["text"], str) and json.loads(a["text"]) == dict(trigger=TRG, decision="UPDATE_STOP_LOSS", stop_price=100.0,
                                                                         reason="mock rule: profit milestone M1 reached")      # on the 0.1 grid
-    short = dict(q, stop=103.0, picture=dict(position=dict(side="short", entry_price=100.03, hours_held=1.0), observed=dict(profit=0.011)))
+    short = dict(q, stop=103.0, breakeven=dict(ok=True, price=100.2),
+                 picture=dict(position=dict(side="short", entry_price=100.03, hours_held=1.0), observed=dict(profit=0.011)))
     assert json.loads(ad.MockAdvisor(cfg).ask(short)["text"])["stop_price"] == 100.1
+    # Phase 5: never on the losing side of breakeven WITH costs, and no stop at all when that price is not known
+    assert json.loads(ad.MockAdvisor(cfg).ask(dict(q, breakeven=dict(ok=True, price=100.2)))["text"])["stop_price"] == 100.2
+    assert json.loads(ad.MockAdvisor(cfg).ask(dict(short, breakeven=dict(ok=True, price=99.8)))["text"])["stop_price"] == 99.8
+    for unknown in (dict(ok=False, code="entry_fee_unknown"), None):
+        ans = json.loads(ad.MockAdvisor(cfg).ask(dict(q, breakeven=unknown))["text"])
+        assert ans["decision"] == "HOLD" and "stop_price" not in ans and "breakeven" in ans["reason"]
     assert json.loads(ad.MockAdvisor(cfg).ask(dict(q, stop=None))["text"])["decision"] == "HOLD"         # no confirmed stop: it proposes none
 
 
@@ -290,11 +299,24 @@ class Crash(BaseException):
     pass
 
 
+class Hang:
+    """An advisor that does not answer until it is released: the program "ends" while it is thinking."""
+    name = "mock"
+
+    def __init__(self):
+        self.go, self.asked = threading.Event(), []
+
+    def ask(self, request):
+        self.asked.append(request)
+        self.go.wait(30)
+        return dict(text=json.dumps(dict(trigger=request["trigger"], decision="HOLD", reason="too late")), tokens_in=1, tokens_out=1, cost=0.0)
+
+
 def test_the_program_ends_while_the_advisor_is_thinking(tmp_path):
-    adv = Scripted(Crash(), dict(decision="UPDATE_STOP_LOSS", stop_price=100.0))
-    m, _ = setup(tmp_path, adv)
-    with pytest.raises(Crash):
-        look(m, T1, 101.2)
+    hang, adv = Hang(), Scripted(dict(decision="UPDATE_STOP_LOSS", stop_price=100.2))
+    m, _ = setup(tmp_path, hang, inline_wait_seconds=0.0)
+    look(m, T1, 101.2)                                                               # the question is out; this program is never heard of again
+    adv.asked.append(hang.asked[0])
     assert [r["id"] for r in decisions(tmp_path, None)] == [f"{TRG}:A1"]             # asked, no result
     m2, layer2 = setup(tmp_path, adv)                                                # the new program closes that attempt as a technical failure
     (r1,) = decisions(tmp_path)
@@ -307,6 +329,8 @@ def test_the_program_ends_while_the_advisor_is_thinking(tmp_path):
     m3, _ = setup(tmp_path, adv)
     look(m3, T1 + 40 * MIN, 101.2)
     assert len(decisions(tmp_path)) == 2 and len(adv.asked) == 2
+    hang.go.set()                                                                    # the old program's worker answers at last: nobody listens
+    assert len(decisions(tmp_path)) == 2
 
 
 @pytest.mark.parametrize("lose", ["state", "state and backup"])

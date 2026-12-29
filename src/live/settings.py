@@ -148,7 +148,9 @@ AI_MODES = ("off", "mock")          # a real model is not part of this version: 
 @dataclass(frozen=True)
 class AIConfig:
     """Phase 4: a MOCK advisor answers each trigger and Python validates the answer. RECORDS ONLY: an accepted decision is written
-    down as "would do" and goes nowhere else. No real AI call exists in this version."""
+    down as "would do" and goes nowhere else. No real AI call exists in this version.
+    Phase 5 adds: a cost reservation per question, a side worker so the loop never waits, a fresh read of the stop from Binance before
+    an accepted decision is marked "actionable", and a breakeven price with costs. Still records only."""
     mode: str = "off"
     daily_budget_usd: float = 2.0            # no call once today's recorded cost would pass this
     timeout_seconds: float = 20.0            # an answer that takes longer is thrown away (a technical failure)
@@ -157,9 +159,21 @@ class AIConfig:
     #                                          A first value for testing. It is NOT a distance that is safe in every market.
     max_reason_chars: int = 300
     mock_cost_per_call: float = 0.0          # lets the budget be tested without a paid call
-    mock_stop_m1: float = 0.0                # mock rule: at +1% propose the stop at entry + this share (0 = the plain entry price,
-    mock_stop_m2: float = 0.01               #   a simplification: real breakeven must include fees and other costs)
-    mock_stop_m3: float = 0.02
+    mock_stop_m1: float = 0.0                # mock rule: at +1% propose the stop at entry + this share, at +2% and +3% likewise,
+    mock_stop_m2: float = 0.01               #   but never on the losing side of the breakeven price WITH costs (breakeven.py).
+    mock_stop_m3: float = 0.02               #   Without a breakeven price the mock proposes no stop at all.
+    # ---- Phase 5: a decision that could be acted on, still without acting ----
+    stop_fresh_seconds: float = 5.0          # the stop is read from Binance after an accepted answer; an older reading does not count. Never above 5
+    actionable_seconds: float = 5.0          # an "actionable" mark ends this long after that read was started. Never above 5
+    reserve_per_call_usd: float = 0.0        # charged to the daily budget BEFORE a question is sent; replaced by the real cost when the
+    #                                          answer is recorded. A question whose answer is lost stays charged at this amount.
+    inline_wait_seconds: float = 0.2         # the loop waits at most this long for an answer in the cycle that asked; later it only looks
+    max_in_flight: int = 3                   # questions being answered at one time (one per trade at most)
+    max_stuck_workers: int = 2               # timed-out questions whose worker never came back: at this many, no new question is sent
+    pause_after_failures: int = 3            # this many technical failures in a row ...
+    pause_minutes: float = 30.0              # ... and no question is sent for this long
+    breakeven_slippage: float = 0.0005       # allowance for a stop filling worse than its price (a share of the price). An estimate
+    funding_max_age_seconds: float = 900.0   # funding counts as known only if the bot read it from Binance within this time
 
     @classmethod
     def from_config(cls, m: dict | None) -> "AIConfig":
@@ -180,7 +194,12 @@ class AIConfig:
         out = cls(mode=mode, daily_budget_usd=num("daily_budget_usd", 0, 1000), timeout_seconds=num("timeout_seconds", 0.1, 300),
                   max_answer_age_seconds=num("max_answer_age_seconds", 1, 3600), min_stop_gap=num("min_stop_gap", 0.0001, 0.2),
                   max_reason_chars=num("max_reason_chars", 20, 5000, whole=True), mock_cost_per_call=num("mock_cost_per_call", 0, 100),
-                  mock_stop_m1=num("mock_stop_m1", 0, 0.5), mock_stop_m2=num("mock_stop_m2", 0, 0.5), mock_stop_m3=num("mock_stop_m3", 0, 0.5))
+                  mock_stop_m1=num("mock_stop_m1", 0, 0.5), mock_stop_m2=num("mock_stop_m2", 0, 0.5), mock_stop_m3=num("mock_stop_m3", 0, 0.5),
+                  stop_fresh_seconds=num("stop_fresh_seconds", 0.5, 5), actionable_seconds=num("actionable_seconds", 0.5, 5),
+                  reserve_per_call_usd=num("reserve_per_call_usd", 0, 100), inline_wait_seconds=num("inline_wait_seconds", 0, 1),
+                  max_in_flight=num("max_in_flight", 1, 20, whole=True), max_stuck_workers=num("max_stuck_workers", 1, 10, whole=True),
+                  pause_after_failures=num("pause_after_failures", 1, 20, whole=True), pause_minutes=num("pause_minutes", 1, 1440),
+                  breakeven_slippage=num("breakeven_slippage", 0, 0.05), funding_max_age_seconds=num("funding_max_age_seconds", 60, 86400))
         if not out.mock_stop_m1 <= out.mock_stop_m2 <= out.mock_stop_m3:
             raise ValueError("config [ai] mock_stop_m1, mock_stop_m2, mock_stop_m3 must not fall")
         return out

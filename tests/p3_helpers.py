@@ -17,7 +17,9 @@ TID = "E-1-BTC-L-26122210-V2"
 
 def trade(d=1, entry=100.0, sl=None, fill=FILL, tid=TID, key="1:BTC", coin="BTC"):
     return dict(id=tid, key=key, coin=coin, dir=d, qty="0.003", entry_price=entry, fill_time=fill.isoformat(),
-                sl=entry * (1 - 0.04 * d) if sl is None else sl, stop_confirmed=True)
+                sl=entry * (1 - 0.04 * d) if sl is None else sl, stop_confirmed=True,
+                # Phase 5: what the breakeven price and the stop check read (the entry fee is 0.05% of 0.003 x entry)
+                qty_filled="0.003", entry_fee=round(0.003 * entry * 0.0005, 8), funding=0.0, stop_id="S" + tid[1:])
 
 
 def px(v, coin="BTC"):

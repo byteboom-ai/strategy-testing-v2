@@ -25,7 +25,8 @@ H4 = 4 * 3600 + 60
 def world(tmp_path, advisor=None, **ai):
     w = World(tmp_path)
     cfg = AIConfig(mode="mock", **ai)
-    w.layer = ad.DecisionLayer(cfg, tmp_path / "state", advisor or ad.MockAdvisor(cfg), lambda coin: Decimal("0.1"), 4.0)
+    w.layer = ad.DecisionLayer(cfg, tmp_path / "state", advisor or ad.MockAdvisor(cfg), lambda coin: Decimal("0.1"), 4.0, exit_fee_rate=0.0005,
+                               funding_state=lambda: dict(checked_until=w.now.timestamp() * 1000, error=None))
     w.manager.decider = w.layer
     w.ex.legs["1:BTC"]["fill_time"] = T0.isoformat()                     # the test rig stamps fills with the real clock; the trade was filled at T0
     w.cycle()
@@ -54,7 +55,7 @@ def test_accepted_stop_moves_are_only_written_down(tmp_path):
         w.cycle(price=price, seconds=16 * 60)
     rs = decisions(tmp_path)
     assert [(r["decision"], r["outcome"]) for r in rs] == [("UPDATE_STOP_LOSS", "accepted")] * 3
-    assert [r["stop_price"] for r in rs] == [45010.0, 45460.1, 45910.2] and all(r["executed"] is False and "not done" in r["would_do"] for r in rs)
+    assert [r["stop_price"] for r in rs] == [45073.1, 45460.1, 45910.2] and all(r["executed"] is False and "not done" in r["would_do"] for r in rs)
     assert all(r["stop_kept"] == 44260.0 for r in rs)                     # every answer was judged against the stop that is really there
     assert w.writes() == sent and exchange_stops(w) == stops and len(stops) == 1
     assert float(w.ex.legs["1:BTC"]["sl_price"]) == 44260 and w.ex.legs["1:BTC"]["state"] == "OPEN" and not w.ex.legs["1:BTC"].get("replacing")
@@ -152,7 +153,7 @@ def test_the_stop_moving_code_is_still_called_from_nowhere_in_the_bot():
 def test_the_only_advisor_in_the_code_is_the_mock_and_run_live_builds_it_only_in_mock_mode():
     tree = ast.parse((SRC / "advisor.py").read_text(encoding="utf-8"))
     classes = [n.name for n in tree.body if isinstance(n, ast.ClassDef)]
-    assert classes == ["MockAdvisor", "DecisionLayer"]
+    assert classes == ["MockAdvisor", "_Flight", "DecisionLayer"]                  # _Flight is one waiting question, not an advisor
     text = (ROOT / "scripts" / "run_live.py").read_text(encoding="utf-8")
     assert 'if s.ai.mode == "mock":' in text and text.count("MockAdvisor(") == 1 and "Advisor(" not in text.replace("MockAdvisor(", "")
 

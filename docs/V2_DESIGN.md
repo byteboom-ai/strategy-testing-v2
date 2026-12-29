@@ -315,8 +315,101 @@ from the trigger log itself, however long ago it was written.
 * A mock proves the path, not the judgement. It says nothing about what a real model will decide.
 * Nothing is executed. Joining an accepted decision to the stop-moving code is a later phase.
 * Not run against Binance: every test is offline. Like section 10, this only runs next to real demo trades.
-* "Confirmed" means: our record says Binance accepted the stop and no replacement is running. The exchange is re-read by
-  reconciliation every cycle, not at the instant an answer is checked.
-* The time limit is measured after the answer has come back. A call that never returns would hold up the loop; the mock cannot
-  do that, a real model could. That needs its own design before real calls are added.
-* A question interrupted by a crash may have been answered (and, with a real model, paid for) without a record of the answer.
+* "Confirmed" means: our record says Binance accepted the stop and no replacement is running. Section 12 adds a read of the
+  exchange at the instant an accepted answer is recorded.
+* (Solved in section 12: a call that never returns no longer holds up the loop, and an interrupted question stays charged.)
+
+## 12. Trade management, part 3: a decision that could be acted on, still without acting - BUILT, records only
+
+Phase 5 closes the gaps that section 11 left open. It still executes nothing: no order, no stop change, no exit, no real AI call.
+Files: `advisor.py` (changed), `stop_check.py` and `breakeven.py` (new). `executor.py`, `orders.py`, `safety.py` and `monitor.py`
+are not changed.
+
+### The advisor works on a side worker
+
+The loop hands a question to a worker thread and goes on. It waits for the answer at most `inline_wait_seconds` (0.2, never more
+than 1) in the cycle that asked; after that it only looks, once per cycle. One question per trade at a time, `max_in_flight` in all.
+
+A worker that has not answered after `timeout_seconds` is **abandoned**: the attempt is recorded as a technical failure
+(`timeout`) and whatever the worker may still answer is never used.
+
+**Python cannot kill a thread.** An abandoned worker stays alive until its call returns by itself. This is made harmless,
+not solved:
+
+* the worker holds a copy of the question and nothing else: no trade records, no exchange client, no files;
+* abandoned workers that are still alive are counted, and at `max_stuck_workers` (2) no new question is sent, so they cannot
+  pile up. The questions stay owed and are asked when a worker has come back;
+* a real model client must have its own network timeout, so that a call does end. That belongs to the phase that adds real calls.
+
+After `pause_after_failures` (3) technical failures in a row no question is sent for `pause_minutes` (30). The pause is worked
+out from the decision log, so it survives a restart.
+
+### Interrupted questions
+
+| Step | Written to disk (flushed) |
+|---|---|
+| Before the advisor is asked | `<trigger>:A<n>`: the question marker with its cost reservation |
+| When the answer is there and checked | `<trigger>:D<n>`: the result, with the actionable mark if any. One line, one id, written once |
+| After that | the list of what is still owed (`manage.json`), which is only a convenience: it is rebuilt from the two logs at every start |
+
+* A marker without a result means the program ended in between. At the next start that attempt is closed as `interrupted`.
+  Its answer, if one ever comes, is never used.
+* A trigger gets at most two attempts, in order. A third is refused in code, whoever asks and whatever the state file says.
+* The actionable mark is part of the result line, so one decision can never have two of them.
+* Money: the reservation (`reserve_per_call_usd`) is charged before asking and replaced by the real cost when the answer is
+  recorded. A question whose answer is lost (program ended, timeout, advisor error) stays charged at the reservation.
+* A half-written result line is not trusted: that attempt counts as interrupted. Worst case: one more question, never a second
+  actionable record.
+
+### Is the stop really there? (stop freshness)
+
+An accepted UPDATE_STOP_LOSS or EXIT is marked `actionable: true` only if, after the answer arrived:
+
+1. trading is not halted, and the last reconciliation was clean;
+2. the open conditional orders are read from Binance DEMO (one allow-listed, signed GET through the read-only client);
+3. exactly one open stop belongs to this trade, and it is the one in the bot's records: same id, live, right symbol and side,
+   same price as when the question was sent and as in the records now, same quantity as the trade;
+4. the read was **started** at most `stop_fresh_seconds` ago (5; the code refuses more);
+5. trading is still not halted after the read.
+
+The mark ends `actionable_seconds` after the read was started (5; the code refuses more). Any failure is recorded with its
+reason (`actionable_code`) and is not retried. HOLD and rejected answers cause no read at all.
+
+**The mark is not a permission, and nothing reads it.** A stop can fire in the instant after any read. Whatever may act on a
+decision in a later phase must read the exchange again itself, inside the executor, immediately before it cancels the old stop;
+and the cancel-first rule of section 4 remains the last guard (if the old stop cannot be cancelled, nothing is placed).
+
+### Breakeven with costs
+
+`breakeven.py` works out the stop price at which a trade ends at zero: the real entry fill price and entry fee, an estimated
+exit fee, a slippage allowance (`breakeven_slippage`) and the funding booked to the trade so far. The result is moved onto the
+price grid away from a loss.
+
+A figure that is missing gives **no** breakeven, never a guessed one: entry fee not readable, trade partly closed, funding not
+read from Binance within `funding_max_age_seconds`, the last funding read failed, price grid unknown. The mock then proposes no
+stop. With a breakeven price, the mock never proposes a stop on its losing side.
+
+The validator of section 11 does not yet enforce breakeven on a real model's answer. That rule belongs to the phase that
+adds real AI stop management.
+
+### Isolation
+
+* Emergency stop, daily loss limit, reconciliation and stop handling run before the management step in every cycle and import
+  none of the management files. The management files import no order code, no executor and no safety code.
+* During a halt no question is sent, and an answer that arrives is thrown away unread (`halted`).
+* The only request Phase 5 can send is the read in point 2 above.
+
+### Limits
+
+* Not run against Binance. Execution is off, so no trade exists and the stop read has never run on the demo account. Its
+  timing, and the exact answer of the demo server for that request under load, are untested.
+* The gap after the read cannot be closed, only narrowed (see above).
+* Time is this machine's clock. The 5 seconds are measured on a stopwatch that does not jump, but the mark's end time is a
+  wall-clock time; a future executor must not rely on it alone.
+* "The last reconciliation was clean" has no age check of its own; reconciliation runs every cycle before the management step.
+* Funding charged after the calculation is not in the breakeven price. Exit fee and slippage are estimates; demo fees may
+  differ from a live account's.
+* A mock proves the path, not the judgement, and it cannot show how a real model client behaves when abandoned (whether the
+  call is still billed, how long it lives).
+* The stop read takes up to 3 seconds of the loop when Binance is slow (only for an accepted UPDATE_STOP_LOSS or EXIT).
+

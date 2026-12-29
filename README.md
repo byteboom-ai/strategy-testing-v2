@@ -139,6 +139,13 @@ every answer (format, contradictions, age, the 4-hour rule, and that a stop only
 writes the result to `state_v2/decisions.jsonl` as "would do". Nothing is executed and no real AI is called: `[ai] mode` accepts only `off` or `mock`.
 Details and limits: `docs/V2_DESIGN.md`, section 11.
 
+**Trade management, part 3 (records only).** The advisor is asked on a side worker, so the 20-second loop never waits for it; a worker that never
+answers is abandoned at the deadline (Python cannot kill a thread, so abandoned workers are counted and capped). Each question is written down with a cost
+reservation before it is asked, and a restart rebuilds what is owed from the logs: no third attempt, no late answer used. An accepted UPDATE_STOP_LOSS or
+EXIT is marked "actionable" only if the stop is read from Binance DEMO at that moment and is exactly the stop in the records; the mark ends 5 seconds
+after that read, and nothing acts on it. The mock's stop is never on the losing side of the breakeven price with costs (real entry fee, estimated exit
+fee, slippage allowance, funding so far); if a cost figure is missing it proposes no stop. Details and limits: `docs/V2_DESIGN.md`, section 12.
+
 ## Live monitoring dashboard (monitor mode: no orders)
 
 Real-time Binance **public** market data -> the nine strategies' signals -> paper positions that follow the 4-24h rule -> a

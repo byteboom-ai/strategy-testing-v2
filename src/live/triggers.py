@@ -1,4 +1,5 @@
 """Phase 3: decide WHEN an evaluation of an open trade would be needed, and write that down. LOG ONLY.
+(Phases 4 and 5 hang a mock advisor behind each trigger; its checked answers are recorded and nothing acts on them. See advisor.py.)
 
 Nothing here calls an AI, moves a stop, closes a trade or sends an order. The manager is given a read-only list of open trades,
 the Binance DEMO prices, the production 1-hour candles and (optionally) a function that reads demo 1-minute candles. It writes
@@ -64,6 +65,8 @@ def trades_from_legs(legs: dict) -> list[dict]:
             continue
         out.append(dict(id=g["ids"]["E"], key=g["key"], coin=g["coin"], dir=1 if g["dir"] > 0 else -1, qty=str(g.get("remaining") or g["qty"]),
                         entry_price=float(g["entry_price"]), fill_time=g["fill_time"], sl=float(g["sl_price"]) if g.get("sl_price") else None,
+                        # Phase 5, for the breakeven price and the stop check. Copies; a figure the records do not hold stays None
+                        qty_filled=str(g["qty"]), entry_fee=g.get("entry_fee"), funding=float(g.get("funding") or 0.0), stop_id=(g.get("ids") or {}).get("S"),
                         # confirmed = the stop order was accepted by Binance and no replacement of it is under way
                         stop_confirmed=bool(g.get("sl_price")) and (g.get("protect") or {}).get("S") == "NEW" and not g.get("replacing")))
     return out
@@ -131,6 +134,7 @@ class Manager:
                 self._write_milestones(st, t)
                 self._emit(st, t, now, px, ind[coin], (candles_1h or {}).get(coin))
                 self._decide(st, t, now, px, ind[coin], (candles_1h or {}).get(coin))
+            self._answers_for_closed_trades(now, live)
         finally:
             if json.dumps(self.store.trades, sort_keys=True) != before:
                 self.store.save()
@@ -408,27 +412,49 @@ class Manager:
         st.update(pending=[], seq=st["seq"] + 1, last_trigger_at=rec["time"])
 
     def _decide(self, st: dict, t: dict, now: pd.Timestamp, px, ind: dict, df) -> None:
-        """Phase 4: let the (mock) advisor answer what is owed and RECORD the checked result. Nothing is done with the result here or
-        anywhere else: no stop is moved, no trade is closed. A technical failure is tried once more after the cooldown, under the same
-        trigger id; a rejected answer is not. One question per trade per cycle."""
+        """Phases 4 and 5: let the (mock) advisor answer what is owed and RECORD the checked result. Nothing is done with the result here
+        or anywhere else: no stop is moved, no trade is closed. The question goes to a side worker; this loop never waits for it longer
+        than `inline_wait_seconds` and otherwise looks for the answer in a later cycle. A technical failure is tried once more after the
+        cooldown, under the same trigger id; a rejected answer is not. One question per trade at a time."""
         if self.decider is None or not st["to_decide"]:
             return
-        q = next((q for q in st["to_decide"] if q["not_before"] is None or now >= _ts(q["not_before"])), None)
-        if q is None:
-            return
+        seen = px is not None and px > 0
+        args = dict(now=now, hours_held=(now - _ts(st["fill_time"])).total_seconds() / 3600)
         try:
-            seen = px is not None and px > 0
-            rec = self.decider.evaluate(trigger=q["trigger"], attempt=q["attempt"], trade=t, reasons=q["reasons"], picture=self._picture(st, t, now, px, ind, df),
-                                        now=now, stop=confirmed_stop(t), price=float(px) if seen else None,
-                                        hours_held=(now - _ts(st["fill_time"])).total_seconds() / 3600)
+            waiting = self.decider.waiting_for(t["id"])
+            if waiting is not None:                                  # asked in an earlier cycle: is the answer there?
+                q = next((q for q in st["to_decide"] if q["trigger"] == waiting), None)
+                rec = self.decider.collect(waiting, trade=t, trade_open=True, stop_now=confirmed_stop(t), price_now=float(px) if seen else None, **args)
+            else:
+                q = next((q for q in st["to_decide"] if q["not_before"] is None or now >= _ts(q["not_before"])), None)
+                if q is None:
+                    return
+                rec = self.decider.evaluate(trigger=q["trigger"], attempt=q["attempt"], trade=t, reasons=q["reasons"],
+                                            picture=self._picture(st, t, now, px, ind, df), stop=confirmed_stop(t), price=float(px) if seen else None, **args)
             self.decider.error = ""
         except Exception as e:  # noqa: BLE001   (the recorder of decisions broke: tracking and triggers go on, the question stays owed)
             self.decider.error = redact(f"{type(e).__name__}: {e}")[:200]
             self._warn(f"decision recording failed ({type(e).__name__})")
             return
+        if rec is None or q is None:                                 # still with the advisor, or held back: it stays owed
+            return
+        # the result is in the decision log already. Only now is the list of what is owed brought up to it (and saved with the state).
         st["to_decide"].remove(q)
-        if self.decider.next_attempt(q["trigger"]) == q["attempt"] + 1 and rec["outcome"] == "failed":
-            st["to_decide"].append(dict(q, attempt=q["attempt"] + 1, not_before=(now + pd.Timedelta(minutes=self.cfg.cooldown_minutes)).isoformat()))
+        if self.decider.next_attempt(q["trigger"]) == rec["attempt"] + 1 and rec["outcome"] == "failed":
+            st["to_decide"].append(dict(q, attempt=rec["attempt"] + 1, not_before=(now + pd.Timedelta(minutes=self.cfg.cooldown_minutes)).isoformat()))
+
+    def _answers_for_closed_trades(self, now: pd.Timestamp, live: set) -> None:
+        """A question may still be with the advisor when its trade closes. Its answer is recorded as what it is (too late), never used."""
+        if self.decider is None:
+            return
+        for trigger, fl in list(self.decider.flights.items()):
+            if fl.trade["id"] in live:
+                continue
+            try:
+                self.decider.collect(trigger, now=now, trade=None, trade_open=False, stop_now=None, price_now=None,
+                                     hours_held=(now - _ts(fl.trade["fill_time"])).total_seconds() / 3600)
+            except Exception as e:  # noqa: BLE001
+                self.decider.error = redact(f"{type(e).__name__}: {e}")[:200]
 
     def _picture(self, st: dict, t: dict, now: pd.Timestamp, px, ind: dict, df) -> dict:
         d, entry, best, sl, stop = st["dir"], st["entry_price"], st["best_observed"], t.get("sl"), confirmed_stop(t)

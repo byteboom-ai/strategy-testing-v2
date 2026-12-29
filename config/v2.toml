@@ -44,6 +44,19 @@ min_stop_gap = 0.002            # a proposed stop must stay this share of the pr
                                 # A first value for testing, NOT a distance that is safe in every market.
 max_reason_chars = 300
 mock_cost_per_call = 0.0        # pretend cost per mock call, to test the budget
-mock_stop_m1 = 0.0              # mock rule at +1%: stop at the entry price (a simplification: real breakeven must include fees and costs)
-mock_stop_m2 = 0.01             # mock rule at +2%: stop at entry +1%
-mock_stop_m3 = 0.02             # mock rule at +3%: stop at entry +2%
+mock_stop_m1 = 0.0              # mock rule at +1%: stop at entry + this share, but never on the losing side of breakeven WITH costs
+mock_stop_m2 = 0.01             # mock rule at +2%: stop at entry +1% (same limit)
+mock_stop_m3 = 0.02             # mock rule at +3%: stop at entry +2% (same limit)
+
+# Phase 5: what would make a decision safe to act on. STILL RECORDS ONLY: nothing acts on an "actionable" mark.
+stop_fresh_seconds = 5          # after an accepted answer the stop is read from Binance DEMO; an older reading does not count. Max 5
+actionable_seconds = 5          # an "actionable" mark ends this long after that read was started. Max 5
+reserve_per_call_usd = 0.0      # charged to the daily budget before a question is sent; replaced by the real cost once the answer
+                                # is recorded. A question whose answer is lost (crash, timeout) stays charged at this amount
+inline_wait_seconds = 0.2       # the loop waits at most this long for an answer in the cycle that asked. Max 1
+max_in_flight = 3               # questions being answered at one time (never more than one per trade)
+max_stuck_workers = 2           # timed-out questions whose worker never came back: at this many, no new question is sent
+pause_after_failures = 3        # this many technical failures in a row ...
+pause_minutes = 30              # ... and no question is sent for this long
+breakeven_slippage = 0.0005     # allowance for a stop filling worse than its price. An estimate, not a promise
+funding_max_age_seconds = 900   # funding counts as known only if the bot read it from Binance within this time
