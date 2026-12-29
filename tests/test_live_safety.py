@@ -406,3 +406,93 @@ def test_demo_dashboard_pnl_is_zero_with_usdc_and_btc_present_and_lists_them_sep
     assert acct_view["start_balance"] == pytest.approx(9999.6)
     demo = m._demo_view()["futures"]
     assert {a["asset"] for a in demo["other_assets"]} == {"BTC", "USDC"} and demo["equity"] == pytest.approx(9999.6)
+
+
+# ------------------------------------------------------------------ halts that clear themselves
+def rec_at(c, findings=()):
+    return sf.Reconciliation(findings=list(findings), mode="live comparison", checked_at=c().isoformat())
+
+
+BAD = sf.Finding("quantity_mismatch", "halt", "BTCUSDT LONG: expected 1, exchange has 2")
+
+
+def test_reconciliation_halt_clears_after_three_clean_checks_and_two_minutes(tmp_path):
+    c = Clock()
+    g = guard(tmp_path, clock=c)
+    g.check_reconciliation(rec_at(c, [BAD]))
+    assert g.halted()["source"] == "reconcile"
+    for _ in range(3):                                                 # 3 clean checks, but only 60 s after the halt
+        c.add(seconds=20)
+        r = rec_at(c)
+        g.check_reconciliation(r); g.check_reconciliation(r)           # reported twice: counts once
+    assert g.halted()
+    c.add(seconds=60)
+    g.check_reconciliation(rec_at(c))
+    assert g.halted() is None
+    assert json.loads((tmp_path / sf.EVENT_FILE).read_text())[-1]["text"].startswith("auto:")
+
+
+def test_a_new_mismatch_restarts_the_count(tmp_path):
+    c = Clock()
+    g = guard(tmp_path, clock=c)
+    g.check_reconciliation(rec_at(c, [BAD]))
+    for findings in ([], [], [BAD], [], []):
+        c.add(minutes=1)
+        g.check_reconciliation(rec_at(c, findings))
+    assert g.halted()
+    c.add(minutes=1)
+    g.check_reconciliation(rec_at(c))
+    assert g.halted() is None
+
+
+def test_auto_resume_keeps_the_daily_loss_baseline(tmp_path):
+    c = Clock()
+    g = guard(tmp_path, clock=c)
+    g.check_equity(5000.0)
+    g.check_reconciliation(rec_at(c, [BAD]))
+    for _ in range(3):
+        c.add(minutes=1)
+        g.check_reconciliation(rec_at(c))
+    assert g.halted() is None
+    g.check_equity(4900.0)                                             # -2% from the start of the day still halts
+    assert g.halted()["source"] == "loss-limit"
+
+
+@pytest.mark.parametrize("source", ["manual", "loss-limit", "margin", "order-errors", "unknown-order", "exit-failed", "system"])
+def test_other_halts_never_clear_themselves(tmp_path, source):
+    c = Clock()
+    g = guard(tmp_path, clock=c)
+    g.halt("x", source)
+    for _ in range(10):
+        c.add(minutes=1)
+        g.check_reconciliation(rec_at(c))
+        g.check_connection(c().timestamp())
+    assert g.halted()["source"] == source
+
+
+def test_reconciliation_halt_stays_while_a_position_needs_attention(tmp_path):
+    c = Clock()
+    g = guard(tmp_path, clock=c)
+    g.check_reconciliation(rec_at(c, [BAD]))
+    (tmp_path / sf.ALERT_FILE).write_text(json.dumps({"1:BTC": dict(text="exit failed", time=None)}))
+    for _ in range(5):
+        c.add(minutes=1)
+        g.check_reconciliation(rec_at(c))
+    assert g.halted()
+
+
+def test_connection_halt_clears_after_two_minutes_reachable(tmp_path):
+    c = Clock()
+    g = guard(tmp_path, clock=c, max_disconnect_s=600)
+    g.check_connection(c().timestamp() - 700)
+    assert g.halted()["source"] == "connection"
+    c.add(seconds=30)
+    g.check_connection(c().timestamp() - 400)                          # still not reachable
+    c.add(seconds=30)
+    g.check_connection(c().timestamp() - 5)                            # reachable again
+    c.add(seconds=60)
+    g.check_connection(c().timestamp() - 5)
+    assert g.halted()
+    c.add(seconds=60)
+    g.check_connection(c().timestamp() - 5)
+    assert g.halted() is None

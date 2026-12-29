@@ -2,7 +2,9 @@
 
 No orders are sent from here. A HALT only stops NEW entries (exits, SL/TP and the 4-24h rules keep working). The halt lives in
 one file (state/HALT.json) that is re-read every cycle, so:  the command-line tool works even if the dashboard hangs, a halt
-survives restarts, and only a deliberate `resume` command clears it.
+survives restarts, and only a deliberate `resume` command clears it. Two exceptions clear themselves once the problem is gone:
+a reconciliation halt (after several clean comparisons in a row) and a connection halt (after the account has been reachable
+again for a while). Loss-limit, margin, order-error, unknown-order, exit-failed, system and manual halts always need a person.
 
 Automatic halts: daily loss >= limit (default 2% of futures equity), reconciliation finding that needs a human, repeated order
 errors, demo connection lost for too long, free margin too low.
@@ -28,6 +30,9 @@ OUR_PREFIXES = ("S-", "T-", "E-", "X-")        # the first client ids of orders 
 OUR_ID = re.compile(r"^[ESTX]\d{0,3}-")          # ... and the later ones (exit retries X2-, restored protection S2-, ...)
 PROTECTIVE_ID = re.compile(r"^[ST]\d{0,3}-")
 ALERT_FILE = "safety_alerts.json"
+CLEAN_CHECKS_TO_RESUME = 3      # reconciliation halt: this many clean comparisons in a row (each a separate exchange reading)
+AUTO_RESUME_AFTER_S = 120.0     # ... and at least this long after the halt; a connection halt: reachable again for this long
+CONNECTED_GAP_S = 120.0         # the last good reading is at most this old = the account is reachable now
 
 
 def _now() -> pd.Timestamp:
@@ -60,6 +65,8 @@ class SafetyGuard:
         self.order_errors = 0
         self.started = self.clock()
         self.loss_today: float | None = None
+        self._clean, self._clean_seen = 0, None      # clean comparisons since a reconciliation halt
+        self._conn_ok_since = None                   # since when the account is reachable again after a connection halt
 
     # ------------------------------------------------------------------ halt file
     @property
@@ -116,6 +123,22 @@ class SafetyGuard:
         self._event("resume", f"{by}: halt cleared")
         return had
 
+    def _auto_resume(self, why: str) -> None:
+        """Clear a halt whose cause is gone. Unlike a manual resume, today's loss baseline and the order-error streak are kept."""
+        if self.alerts():                                                   # a position still needs attention: a person decides
+            return
+        if self.halt_path.exists():
+            self.halt_path.unlink()
+            self._event("resume", f"auto: {why}")
+            log.warning("trading resumed automatically: %s", why)
+        self._clean, self._conn_ok_since = 0, None
+
+    def _halt_age_s(self, h: dict) -> float:
+        try:
+            return (self.clock() - pd.Timestamp(h["time"])).total_seconds()
+        except Exception:  # noqa: BLE001  (no usable time: treat as just halted)
+            return 0.0
+
     def _event(self, kind: str, text: str) -> None:
         ev = _read(self.dir / EVENT_FILE, []) or []
         ev.append(dict(time=self.clock().isoformat(), kind=kind, text=text))
@@ -150,6 +173,14 @@ class SafetyGuard:
         gap = self.clock().timestamp() - ref
         if gap > self.max_disconnect_s:
             self.halt(f"demo account not reachable for {gap / 60:.0f} min", "connection")
+        h = self.halted()
+        if not h or h.get("source") != "connection" or gap > CONNECTED_GAP_S:
+            self._conn_ok_since = None
+            return
+        now = self.clock()
+        self._conn_ok_since = self._conn_ok_since or now
+        if (now - self._conn_ok_since).total_seconds() >= AUTO_RESUME_AFTER_S:
+            self._auto_resume(f"demo account reachable again for {AUTO_RESUME_AFTER_S / 60:.0f} min")
 
     def record_order_result(self, ok: bool) -> None:
         self.order_errors = 0 if ok else self.order_errors + 1
@@ -158,7 +189,19 @@ class SafetyGuard:
 
     def check_reconciliation(self, rec: "Reconciliation") -> None:
         if rec.halt:
+            self._clean = 0
             self.halt("reconciliation: " + "; ".join(f.text for f in rec.findings if f.severity == "halt")[:300], "reconcile")
+            return
+        h = self.halted()
+        if not h or h.get("source") != "reconcile":
+            self._clean = 0
+            return
+        if rec.checked_at and rec.checked_at == self._clean_seen:           # the same comparison reported twice counts once
+            return
+        self._clean_seen = rec.checked_at
+        self._clean += 1
+        if self._clean >= CLEAN_CHECKS_TO_RESUME and self._halt_age_s(h) >= AUTO_RESUME_AFTER_S:
+            self._auto_resume(f"exchange matched our records in {self._clean} checks in a row")
 
     # ------------------------------------------------------------------ for the dashboard
     def view(self, rec: "Reconciliation | None" = None) -> dict:
