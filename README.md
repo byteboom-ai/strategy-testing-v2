@@ -160,6 +160,9 @@ a human. `emergency_stop.py halt|status|resume|flatten-plan` works even if the d
 exit, write-ahead journal, duplicate protection, restart recovery). Orders can only be sent when `EXECUTION_MODE=demo`,
 `BINANCE_TRADING_MODE=demo` and `python scripts/arm_execution.py arm --symbols BTCUSDT --yes` has been run (symbols and size caps).
 The first test is one minimum-size BTC trade: `python scripts/first_test_trade.py` (plan only) / `--yes-place-demo-order`.
+Trade database: `state/demo_exec/trades.db` (SQLite: `trades`, `orders`, `safety_events`, view `strategy_summary`) is a permanent copy of the
+JSON records for reading and sharing; the bot never reads it. `python scripts/export_trades_db.py` writes a shareable copy to `exports/trades.db`.
+
 Emergency stop: `python scripts/emergency_stop.py halt|status|resume --yes|flatten-plan`.
 
 ## Strategy results panel (display only)

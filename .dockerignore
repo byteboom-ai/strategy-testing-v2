@@ -6,6 +6,7 @@
 deploy/*.env
 state
 reports
+exports
 data/*.csv
 **/__pycache__
 **/*.pyc

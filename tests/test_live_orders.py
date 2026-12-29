@@ -728,7 +728,7 @@ def test_no_secret_in_any_execution_record(tmp_path, monkeypatch, caplog):
 def test_execution_records_are_separate_from_paper_and_dry_run(tmp_path):
     ex, fx, g = open_trade(tmp_path)
     names = sorted(p.name for p in (tmp_path / "exec").glob("*"))
-    assert names == ["exec_book.json", "exec_journal.json", "exec_legs.json"] and not (tmp_path / "live_state.json").exists()
+    assert names == ["exec_book.json", "exec_journal.json", "exec_legs.json", "trades.db"] and not (tmp_path / "live_state.json").exists()
 
 
 def test_first_test_trade_full_lifecycle_uses_one_minimum_size_btc_position(tmp_path):

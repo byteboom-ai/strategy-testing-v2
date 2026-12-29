@@ -65,6 +65,7 @@ class SafetyGuard:
         self.order_errors = 0
         self.started = self.clock()
         self.loss_today: float | None = None
+        self.on_event = None                         # called with each safety event (after it is on disk)
         self._clean, self._clean_seen = 0, None      # clean comparisons since a reconciliation halt
         self._conn_ok_since = None                   # since when the account is reachable again after a connection halt
 
@@ -143,6 +144,11 @@ class SafetyGuard:
         ev = _read(self.dir / EVENT_FILE, []) or []
         ev.append(dict(time=self.clock().isoformat(), kind=kind, text=text))
         _write(self.dir / EVENT_FILE, ev[-300:])
+        if self.on_event:
+            self.on_event(ev[-1])
+
+    def events(self) -> list:
+        return _read(self.dir / EVENT_FILE, []) or []
 
     # ------------------------------------------------------------------ automatic checks (each can only halt, never trade)
     def check_equity(self, equity: float | None) -> None:

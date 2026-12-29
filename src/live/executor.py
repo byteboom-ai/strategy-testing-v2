@@ -28,6 +28,7 @@ from .execution import Journal, SymbolRules, _fmt, client_ids
 from .orders import ALGO, ORDER, TRADES, ExecutionDisabled, InvalidOrder, OrderClient
 from .demo import DemoError
 from .safety import SafetyGuard, flatten_plan, reconcile  # noqa: F401
+from .tradedb import DB_FILE, TradeDB
 from .fsutil import replace_with_retry
 
 log = logging.getLogger("live.executor")
@@ -113,6 +114,22 @@ def _slim(body) -> dict:
     return {k: body[k] for k in keep if isinstance(body, dict) and k in body}
 
 
+def apply_corrections(trades: list[dict], folder: Path) -> list[dict]:
+    try:
+        fixes = json.loads((Path(folder) / "corrections.json").read_text(encoding="utf-8")).get("corrections", [])
+    except Exception:  # noqa: BLE001
+        fixes = []
+    out = []
+    for t in trades:
+        for c in fixes:
+            m = c.get("match", {})
+            if m and all(t.get(k) == v for k, v in m.items()):
+                t = {**t, **c.get("set", {}), "corrected_from_exchange": True, "correction_note": c.get("note", "")}
+                break
+        out.append(t)
+    return out
+
+
 # a demo account takes a few seconds to show a change, so a reading started this soon after an order is not trusted
 SETTLE_SECONDS = 5.0
 
@@ -128,6 +145,11 @@ class DemoExecutor:
         self.trades: list[dict] = []
         self.last_write = 0.0                      # when the last order change was sent (wall clock)
         self._load()
+        self.db = TradeDB(self.folder / DB_FILE)  # permanent copy for reading and sharing; never read by the bot
+        self.db.write(self.effective_trades(), self.journal.records, safety.events() if safety else ())
+        self.journal.on_change = lambda r: self.db.write(orders=[r])
+        if safety is not None:
+            safety.on_event = lambda e: self.db.write(events=[e])
         self.client: OrderClient = client_factory(self.gate)
         arm = load_arm(self.state_dir)
         capital = arm.capital_per_strategy if arm else 0.0
@@ -919,6 +941,7 @@ class DemoExecutor:
         if self.safety is not None:
             self.safety.clear_critical(leg["key"])
         self._save()
+        self.db.write(trades=[trade])
         if leg["key"] in self.book.positions:                            # exchange did it first: bring the book in line
             self.book.external_close(leg["key"], pd.Timestamp(now), exit_px or entry_px or leg["ref_price"], reason)
         log.info("closed %s: %s net %s (%s)", leg["key"], reason, trade["net_pnl"], src)
@@ -1021,19 +1044,7 @@ class DemoExecutor:
     def effective_trades(self) -> list[dict]:
         """The trade records with exchange-verified corrections laid over them at READ time. The original records (state/demo_exec/
         exec_legs.json) are never rewritten: corrections live in their own file, state/demo_exec/corrections.json, with the reason."""
-        try:
-            fixes = json.loads((self.folder / "corrections.json").read_text(encoding="utf-8")).get("corrections", [])
-        except Exception:  # noqa: BLE001
-            fixes = []
-        out = []
-        for t in self.trades:
-            for c in fixes:
-                m = c.get("match", {})
-                if m and all(t.get(k) == v for k, v in m.items()):
-                    t = dict(t, **c.get("set", {}), corrected_from_exchange=True, correction_note=c.get("note", ""))
-                    break
-            out.append(t)
-        return out
+        return apply_corrections(self.trades, self.folder)
 
     def recent_trades(self, n=25) -> list[dict]:
         return list(reversed(self.effective_trades()[-n:]))

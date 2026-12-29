@@ -10,6 +10,7 @@ __pycache__/
 .pytest_cache/
 results/*.html
 reports/
+exports/
 
 # backtest results the dashboard and tests read
 !results/detailed_report.csv

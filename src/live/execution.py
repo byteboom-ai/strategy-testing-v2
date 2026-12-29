@@ -77,6 +77,7 @@ class Journal:
         self.mode = mode
         self.records: list[dict] = []
         self.duplicates_refused = 0
+        self.on_change = None                     # called with each new or changed record (after it is safely on disk)
         if self.path.exists():
             try:
                 s = json.loads(self.path.read_text(encoding="utf-8"))
@@ -93,6 +94,8 @@ class Journal:
         self.records.append(rec)
         self._ids.add(rec["client_id"])
         self.save()
+        if self.on_change:
+            self.on_change(rec)
         return True
 
     def get(self, client_id: str) -> dict | None:
@@ -103,6 +106,8 @@ class Journal:
         if r is not None:
             r.update(fields)
             self.save()
+            if self.on_change:
+                self.on_change(r)
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
