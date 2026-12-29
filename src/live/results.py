@@ -169,7 +169,9 @@ def to_csv(rows: list[dict]) -> str:
 
 def to_text(rows: list[dict], source: str, generated: str) -> str:
     t = totals(rows)
-    out = ["STRATEGY RESULTS (Binance DEMO account, virtual funds)", f"Source: {source}", f"Generated: {generated}", "",
+    demo = source.lower().startswith("binance demo")          # anything else is the paper book: simulated, and it must say so
+    title = "STRATEGY RESULTS (Binance DEMO account, virtual funds)" if demo else "STRATEGY RESULTS (SIMULATED paper book: no orders were sent to Binance)"
+    out = [title, f"Source: {source}", f"Generated: {generated}", "",
            f"All strategies: {t['trades']} closed trades, net {t['net']:+.2f} USDT after fees and funding ({t['fees']:.2f} fees, {t['funding']:+.2f} funding); "
            f"{t['open']} open trades, open P&L {t['open_pnl']:+.2f} USDT.", ""]
     for r in rows:

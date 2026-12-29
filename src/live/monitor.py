@@ -494,6 +494,35 @@ class Monitor:
         return dict(label="PAPER book (simulated: no orders are sent, costs are estimated)", open=sorted(rows, key=lambda r: r["entry_time"], reverse=True),
                     closed=len(self.book.closed))
 
+    def _ai_view(self) -> dict:
+        """What the dashboard says about the AI advisor. Always present, also when it is off, so the page never leaves it unsaid.
+        It is read from what this process actually built (decision layer, actor, hold policy), not from what the settings wish for."""
+        d = getattr(self.manager, "decider", None)
+        cfg = d.cfg if d is not None else self.s.ai
+        mode, running = cfg.mode, d is not None
+        acts, extends = running and self.actor is not None, running and self.hold is not None
+        if mode == "off" and not running:
+            status, text = "off", "The AI advisor is off. Stops, strategy exits and the 24-hour close work as always."
+        elif not running:
+            status, text = "not_running", (f'[ai] mode = "{mode}" is set, but the advisor is NOT running: it needs demo execution '
+                                           "(armed) and trade management switched on.")
+        elif mode == "mock":
+            status, text = "mock", "The MOCK advisor is on: fixed test rules, NOT Claude. Its decisions are only recorded, never carried out."
+        elif acts:
+            status, text = "acting", "Real Claude is on, and Python ACTS on a decision that passes every check (demo account)."
+        else:
+            status, text = "records", "Real Claude is on. Its decisions are only RECORDED: no stop is moved and no trade is closed or held longer."
+        out = dict(mode=mode, status=status, running=running, acts=acts, extends=extends, text=text, model=None, budget_usd=None, spent_today_usd=None,
+                   last_decision=None, paused_until=None, error="")
+        if running:
+            try:
+                v = d.view()
+                out.update(model=v.get("model"), budget_usd=v.get("budget_usd"), spent_today_usd=v.get("spent_today_usd"),
+                           last_decision=v.get("last_decision"), paused_until=v.get("paused_until"), error=v.get("error") or "")
+            except Exception as e:  # noqa: BLE001   (display only)
+                out["error"] = f"{type(e).__name__}"
+        return out
+
     def _demo_view(self) -> dict | None:
         """Read-only demo balances for the dashboard (numbers and asset names only)."""
         if self.demo is None:
@@ -552,7 +581,7 @@ class Monitor:
                           start_balance=round(start, 2), balance=round(start + realized + unreal, 2),
                           pnl_total=round(realized + unreal, 2), pnl_realized=round(realized, 2), pnl_unrealized=round(unreal, 2),
                           currency="USDT")),
-            connections=self._connections(), demo=self._demo_view(),
+            connections=self._connections(), demo=self._demo_view(), ai=self._ai_view(),
             safety=None if self.safety is None else self.safety.view(self.last_reconcile),
             manage=None if self.manager is None else dict(self.manager.view(), error=self.manage_error,
                                                           **({} if self.actor is None else dict(actions=self.actor.view()))),

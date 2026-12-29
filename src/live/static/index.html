@@ -221,6 +221,7 @@ function detail(t, open) {
       ["Stop-loss", price(t.sl)], open ? ["Loss if stopped", t.risk == null ? "n/a" : money(-t.risk)] : ["Before fees", money(t.gross, true)], open ? ["Entry fee", money(t.fee)] : ["Fees", money(t.fees)], ["Funding", money(t.funding, true), cls(t.funding)], open ? null : ["Net result", money(t.net, true), cls(t.net)], ["Entry slippage", money(t.slippage)], open ? null : ["Exit slippage", money(t.exit_slippage)]]),
       open ? null : h("p", "small", "Net = before fees - fees + funding. Slippage is already inside the prices." + (!t.pnl_source || t.pnl_source === "fills" ? "" : " These figures are not complete: " + t.pnl_source + "."))),
     confPart(t),
+    S.account.source !== "demo" ? h("section", "part", h("h3", null, "Order records"), h("p", "small", "None. This is a simulated trade: no order was sent to Binance.")) :
     h("section", "part", h("h3", null, "Binance records"), facts([["Entry order", t.order_id ? String(t.order_id) : "n/a"], open ? null : ["Exit order", t.exit_order_id ? String(t.exit_order_id) : "n/a"], open ? null : ["Closed by", t.closed_by || "n/a"], leg ? ["Stop-loss order", yn(leg.stop_on_exchange), leg.stop_on_exchange === false ? "down" : ""] : null])));
   requestAnimationFrame(() => drawTrade(box, t));
   return d;
@@ -273,6 +274,16 @@ function strategiesTab() {
   const sk = S.skipped.map(x => h("p", "small", "Strategy " + x.n + " (" + x.name + ") does not run: " + x.reason + "."));
   return h("div", null, sum, each, sk);
 }
+const AI = {off:["Off", ""], not_running:["Not running", "bad"], mock:["Mock, records only", "mid"], records:["Claude, records only", "mid"], acting:["Claude, acting", "ok"]};
+function aiCard() {
+  const a = S.ai; if (!a) return card("AI advisor", null, h("p", "small", "No status from the bot."));
+  const usd = v => v == null ? "n/a" : "$" + Number(v).toFixed(2), d = a.last_decision;
+  return card("AI advisor", a.text, facts([["Status", [h("span", "dot " + (AI[a.status] || ["", ""])[1]), (AI[a.status] || [a.status])[0]]], ["Setting", '[ai] mode = "' + a.mode + '"'],
+    ["Decisions", !a.running ? "none are made" : a.acts ? "carried out after every check" : "recorded only"], ["Holding past 24 hours", a.extends ? "possible, on a fresh decision" : "off: every trade closes at the limit"],
+    a.running ? ["Model", a.model || "none (not Claude)"] : null, a.running ? ["Spent today", usd(a.spent_today_usd) + " of " + usd(a.budget_usd)] : null,
+    a.running ? ["Last decision", d ? when(d.time) + ": " + (d.decision || "no decision") + " (" + d.outcome + ")" : "none yet"] : null,
+    a.paused_until ? ["Paused until", when(a.paused_until), "down"] : null, a.error ? ["Problem", a.error, "down"] : null]));
+}
 function systemTab() {
   const r = S.real, d = S.demo, bal = v => !v ? "n/a" : !v.ok ? "Not available: " + v.error : v.balances.map(b => h("div", null, b.asset + " " + (b.wallet != null ? b.wallet : b.free).toLocaleString("en-US", {maximumFractionDigits:4})));
   const conns = card("Connections and safety", null, table([["Part"], ["Status"], ["Detail"]], S.connections.map(c => h("tr", null, cells([[h("b", null, c.name), "nw"], [[h("span", "dot " + dotOf(c.status)), LAB[c.status] || c.status], "nw"], c.detail])))));
@@ -281,7 +292,7 @@ function systemTab() {
     table([["Coin"], ["Strategy"], ["Quantity", "num"], ["Total on Binance", "num"], ["Entry"], ["Stop-loss"], ["Result"]], r.positions.map(x => h("tr", null, cells([h("b", null, x.coin), short(x.strategy), [x.open_qty, "num"], [x.exchange_qty == null ? "n/a" : x.exchange_qty, "num"], x.entry_status || "?", x.stop_on_exchange == null ? "n/a" : x.stop_on_exchange ? "active" : h("span", "down", "NOT active"),
       x.confirmed == null ? "not checked yet" : x.confirmed ? h("span", "up", "\u2713 matches") : h("span", "down", "\u2717 does not match")]))), "No open positions to check.")) : null;
   const ord = r ? card("Orders sent to Binance", "Last 40, newest first", h("div", {id:"orders"}, table([["Time"], ["Strategy"], ["Coin"], ["Kind"], ["Status"], ["Quantity", "num"], ["Trigger", "num"], ["Binance id"], ["Note"]], r.orders.map(o => h("tr", null, cells([[when(o.time), "nw"], short(o.strategy || ""), o.coin || "", (o.kind || "").replace(/_/g, " "), [o.status || "", /REJECT|BLOCK|UNKNOWN|NOT_PLACED|DEFER/.test(o.status || "") ? "down" : ""], [o.qty || "", "num"], [o.trigger || "", "num"], String(o.order_id || o.algo_id || ""), o.note]))), "No orders sent yet."))) : null;
-  return h("div", null, h("div", bals ? "two" : null, conns, bals), ver, ord);
+  return h("div", null, h("div", bals ? "two" : null, conns, bals), aiCard(), ver, ord);
 }
 
 // ---------- frame
@@ -291,7 +302,7 @@ const kpi = ([l, v, n, c]) => h("div", "kpi", h("span", "lab", l), h("b", c || "
 function frame() {
   const a = S.account, demo = a.source === "demo", t = S.results.totals, T = S.desk.open;
   $("mode").textContent = demo ? "Binance Demo, virtual funds" : S.execution.mode === "dryrun" ? "Dry run, no orders sent" : "Simulation, no orders sent"; $("mode").className = "tag" + (demo ? "" : " warn");
-  $("status").replaceChildren(...S.connections.map(c => h("span", {title:c.detail}, h("span", "dot " + dotOf(c.status)), c.name.replace("Binance ", "").replace(/^./, x => x.toUpperCase()) + (c.status === "connected" ? "" : ": " + (LAB[c.status] || c.status)))), h("span", null, "Updated ", h("span", {id:"age"}, "just now")));
+  $("status").replaceChildren(...S.connections.map(c => h("span", {title:c.detail}, h("span", "dot " + dotOf(c.status)), c.name.replace("Binance ", "").replace(/^./, x => x.toUpperCase()) + (c.status === "connected" ? "" : ": " + (LAB[c.status] || c.status)))), h("span", {title:S.ai ? S.ai.text : ""}, h("span", "dot " + (S.ai && AI[S.ai.status] ? AI[S.ai.status][1] : "")), "AI: " + (S.ai ? (AI[S.ai.status] || [S.ai.status])[0] : "no status")), h("span", null, "Updated ", h("span", {id:"age"}, "just now")));
   const b = []; if (S.error) b.push(h("div", "banner err", "Problem: " + S.error)); if (S.desk.error) b.push(h("div", "banner err", "Trade details could not be built (" + S.desk.error + "). Trading is not affected; see bot.log."));
   const sf = S.safety; if (sf) { Object.keys(sf.alerts || {}).forEach(k => b.push(h("div", "banner err", "Critical: " + (sf.alerts[k].text || k)))); if (sf.halted) b.push(h("div", "banner err", "Trading is halted, no new entries. " + (sf.halted.reason || "") + " To resume: python scripts/emergency_stop.py resume --yes"));
     if (sf.reconcile && !sf.reconcile.ok) sf.reconcile.findings.filter(f => f.severity !== "info").forEach(f => b.push(h("div", "banner", "Recovery check: " + f.text))); }
