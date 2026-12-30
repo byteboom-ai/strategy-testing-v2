@@ -104,9 +104,8 @@ def main() -> int:
         for sid in sorted(names):
             p = RES / f"trades_{sid:02d}_{suffix}.csv"
             if not p.exists():
-                log(f"[{sid}] {names[sid]}: no trade file ({'SKIPPED' if sid == 5 else 'missing'})")
-                if sid != 5:
-                    bad(f"[{sid}] {variant}: trade file missing")
+                log(f"[{sid}] {names[sid]}: no trade file (missing)")
+                bad(f"[{sid}] {variant}: trade file missing")
                 continue
             t = load_trades(p)
             done, inc = t[~t.incomplete], t[t.incomplete]

@@ -67,7 +67,7 @@ def main() -> None:
             print(f"  !! {name} failed: {e}")
 
     dl.write_source_note(f"{DATA_SOURCE}: candles, spot and funding; alternative.me: fng; CoinMetrics community: mvrv")
-    print("\nStrategy 5 (News Trading) is skipped: no suitable news data source. Next: python scripts/validate_data.py")
+    print("\nNothing is downloaded for News trading: it was archived (no usable data source). Next: python scripts/validate_data.py")
 
 
 if __name__ == "__main__":

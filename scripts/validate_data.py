@@ -4,7 +4,7 @@
     python scripts/validate_data.py --days 300
 
 Reports coverage, gaps, duplicates, timestamp alignment, 1d/4h vs 1h consistency, spot vs perp basis, funding
-settlements and the daily datasets, then which of the 10 strategies are READY or BLOCKED. Exit code 1 on any FAIL.
+settlements and the daily datasets, then which of the 9 strategies are READY or BLOCKED. Exit code 1 on any FAIL.
 """
 import argparse
 import sys

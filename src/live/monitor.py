@@ -87,7 +87,7 @@ class Monitor:
         names = {st.id: st.name for st in self.strategies}
         rows = results_mod.strategy_results(trades, self.last_open_rows if open_rows is None else open_rows, names, self._backtest)
         return dict(rows=rows, totals=results_mod.totals(rows), source=source, min_trades=results_mod.MIN_TRADES,
-                    skipped=[dict(sid=k, text=v) for k, v in results_mod.SKIPPED.items()],
+                    skipped=[dict(sid=k, text=v) for k, v in results_mod.SKIPPED.items()],        # (none today)
                     generated=self.clock().isoformat())
 
     # ------------------------------------------------------------------ signals
@@ -651,7 +651,7 @@ class Monitor:
             manage=None if self.manager is None else dict(self.manager.view(), error=self.manage_error,
                                                           **({} if self.actor is None else dict(actions=self.actor.view()))),
             real=self._real_view(px), paper=self._paper_view(px),
-            strategies=self._strategy_rows(now), skipped=[dict(n=5, name="News trading", reason="no suitable data source")],
+            strategies=self._strategy_rows(now), skipped=[],             # in the set but switched off: none (News trading was archived, it is not in the set)
             open_trades=open_rows, recent_trades=recent, desk=self._desk_view(now, px), prices=dict(px),
             min_hold=self.cfg.min_hold_hours, max_hold=self.cfg.max_hold_hours, poll_seconds=self.s.poll_seconds,
             error=self.last_cycle_error or (self.startup.view()["detail"] if self.startup is not None and self.startup.result.status in ("refused", "limited") else ""),

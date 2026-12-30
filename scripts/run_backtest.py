@@ -54,7 +54,7 @@ def main() -> None:
     rows, base_rows, equities = [], [], {}
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     for st in strategies.get(ids, include_skipped=True):
-        if st.skip_reason:                                            # News trading: switched off
+        if st.skip_reason:                                            # a strategy of the set that is switched off (none today)
             rows.append(dict(n=st.id, strategy=st.name, tf=st.timeframe, note=st.skip_reason))
             print(f"[{st.id}] {st.name}: {st.skip_reason}")
             continue

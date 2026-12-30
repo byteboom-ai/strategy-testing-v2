@@ -81,11 +81,6 @@ def test_no_lookahead(data, st):
     assert np.allclose(a, b, atol=1e-9), f"{st.name} changes past signals when future data is cut"
 
 
-def test_news_trading_is_skipped_and_the_rest_run():
+def test_nine_strategies_run_and_number_5_is_not_in_the_set():
     assert [st.id for st in strategies.get()] == [1, 2, 3, 4, 6, 7, 8, 9, 10]
-    news = strategies.get({5}, include_skipped=True)[0]
-    assert news.skip_reason and strategies.get({5}) == []
-    from src.strategies.base import StrategySkipped
-
-    with pytest.raises(StrategySkipped):
-        news.backtest(None, ExecConfig(), None)
+    assert strategies.get({5}) == [] and strategies.get({5}, include_skipped=True) == []            # archived: see tests/test_s2_news_archived.py

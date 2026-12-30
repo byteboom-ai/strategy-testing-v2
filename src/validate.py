@@ -23,18 +23,18 @@ SPOT_BASES = ("BTC", "ETH")
 NEEDS = {
     1: [("perp", ("BTC", "ETH"))], 2: [("perp", ("BTC",))], 3: [("perp", ("BTC",))],
     4: [("perp", SPOT_BASES), ("spot", SPOT_BASES), ("funding", SPOT_BASES)],
-    5: [], 6: [("perp", ("BTC", "ETH"))],
+    6: [("perp", ("BTC", "ETH"))],                    # (5, News trading, was archived: src/strategies/archive/)
     7: [("perp", ("BTC",)), ("mvrv", ())], 8: [("perp", ("BTC",)), ("fng", ())],
     9: [("perp", tuple(UNIVERSE))], 10: [("perp", ("BTC", "ETH"))],
 }
-NAMES = {1: "Trend following", 2: "Mean reversion", 3: "Volatility targeting", 4: "Funding carry", 5: "News trading",
+NAMES = {1: "Trend following", 2: "Mean reversion", 3: "Volatility targeting", 4: "Funding carry",
          6: "Dual momentum", 7: "On-chain value (MVRV)", 8: "Fear & Greed", 9: "Top-3 coins", 10: "Pairs trading"}
 
 
 # the engine charges funding on every perpetual trade, so every strategy also needs funding for the coins it trades
 NEEDS = {k: v + [("funding", b) for kind, b in v if kind == "perp" and ("funding", b) not in v] for k, v in NEEDS.items()}
 
-SKIPPED = {5: "no suitable news data source (decision: skip)"}
+SKIPPED: dict = {}         # in the set but switched off, with the reason: none today
 
 
 @dataclass

@@ -3,7 +3,8 @@
 Steps 1-5 are done in this folder. Step 6 (live demo runner) comes next.
 
 **Current setup:** historical data comes from **Binance** (public API, no key). The backtest covers the **previous 6 months
-(180 days)**. **Strategy 5 (News Trading) is skipped** (no suitable news source), so 9 strategies run.
+(180 days)**. **Nine strategies are active** (numbers 1-4 and 6-10). Number 5, News Trading, is archived: it has no usable news data and
+was never validated. Its code is kept in `src/strategies/archive/` and is not part of anything that runs or reports.
 
 ## Run it (on your own computer, it needs internet)
 
@@ -30,7 +31,7 @@ STRAT_DATA_DIR=/tmp/synth python -m pytest -q      # engine, 4-24h holding rule,
 | 1 | Data download and loading | `src/data_loader.py`, `scripts/download_data.py` |
 | 2 | Backtest engine: 1h execution, fees, slippage, SL/TP, 4-24h holding rule | `src/engine.py`, `src/carry_engine.py` (funding carry), `src/config.py` (`ExecConfig`) |
 | 3 | Strategies 1-4 | `src/strategies/s01..s04` |
-| 4 | Strategies 5-10 | `src/strategies/s05..s10` |
+| 4 | Strategies 6-10 (5, News Trading, is archived) | `src/strategies/s06..s10`, `src/strategies/archive/s05_news.py` |
 | 5 | Backtest runner and results table | `scripts/run_backtest.py` -> `results/` |
 | 6 | Binance demo-trading runner (live dashboard is built; orders come next) | next |
 
@@ -38,7 +39,7 @@ All SL/TP and holding-time settings live in `ExecConfig` in `src/config.py`.
 
 ## The SL/TP and 4-24h holding rule
 
-Applies to every strategy that runs (all except the skipped News Trading), including Funding Carry.
+Applies to every active strategy, including Funding Carry.
 
 * **1h execution.** Every strategy keeps its own signal timeframe (1d or 4h) but trades are simulated on 1h
   candles. A signal decided at the close of a signal candle is executed at the open of the first 1h candle after it.
@@ -73,8 +74,8 @@ not the manager's strategy.
 2. **Funding carry is bound by the rule too** and will probably show a loss (see above). Confirm that this is intended.
 3. **The table gives results, not rules.** The exact entry and exit rules are my standard versions
    (see the docstring at the top of each strategy file). Ask whether the manager has specific ones.
-4. **News trading (5) is skipped** (see Data). To bring it back: provide a daily score (-1 to +1) in
-   `data/news_sentiment.csv` (columns `time,value`) and clear `skip_reason` in `s05_news.py`.
+4. **News trading (5) is archived** (see Data). To bring it back, a data source and a validation have to be approved first. Then: provide a
+   daily score (-1 to +1) in `data/news_sentiment.csv` (columns `time,value`) and follow the steps in `src/strategies/archive/__init__.py`.
 5. **Pairs trading (10)** is ETH vs BTC. **Top-3 (9)** picks from 10 large coins, long only. Change in the files if the manager meant otherwise.
 6. The `first 4 are implemented` code may exist somewhere in the company. This folder does not depend on it.
 
@@ -87,7 +88,7 @@ not the manager's strategy.
 | Funding rates, BTC and ETH | Binance USD-M, from `since` forward, 1000 per call | normally every 8h at 00:00, 08:00, 16:00 UTC |
 | Fear & Greed | alternative.me | full daily history |
 | MVRV | CoinMetrics community API | delayed one day in the strategy (no look-ahead) |
-| News sentiment | none | Strategy 5 is skipped |
+| News sentiment | none | not needed: strategy 5 is archived |
 
 Default download sizes: 400 days of 1d/4h (warm-up for the 200-day average), 200 days of 1h and of funding
 (180-day test window plus margin). Run `python scripts/validate_data.py` after downloading and before any backtest.
@@ -96,9 +97,10 @@ Binance is the only exchange used: historical data, live data and (next) demo tr
 
 Things to keep in mind:
 * Costs in `ExecConfig` (per side): Binance perpetual taker fee 0.05%, Binance spot taker fee 0.10% (Funding Carry spot leg only), slippage 0.02% (a simulation assumption, not measured). Funding Carry pays the perp fee + spot fee + slippage on both legs at entry and at exit. Funding history is downloaded for all 10 coins because the engine charges it on every perpetual trade.
-* **Strategy 5 (News Trading) is skipped.** The candidate repository `arturoolivera/CryptoNewsImpactAnalysis` was inspected and
+* **Strategy 5 (News Trading) is archived.** The candidate repository `arturoolivera/CryptoNewsImpactAnalysis` was inspected and
   rejected: about 3 weeks of data from early 2024, no license, and a strength score trained on market returns. The strategy
-  code is kept but switched off (`skip_reason`), the runner prints it as SKIPPED, and `validate_data.py` shows it as SKIPPED.
+  code is kept in `src/strategies/archive/s05_news.py`. It is not in the active set, so the backtest runner, `validate_data.py`, the dashboard and
+  the reports do not list it. The saved backtest table `results/summary.csv` was made before this and still has its old empty row for number 5.
 * Binance settles funding every 8h for BTC and ETH, but some other contracts use 4h. Only BTC and ETH funding is used.
 
 ## Not tested against the live exchange

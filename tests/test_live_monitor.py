@@ -91,7 +91,7 @@ def test_first_cycle_loads_everything_and_builds_the_five_dashboard_sections(pat
     assert set(snap) >= {"account", "connections", "strategies", "open_trades", "recent_trades"}
     assert len(snap["strategies"]) == 9 and {r["n"] for r in snap["strategies"]} == {1, 2, 3, 4, 6, 7, 8, 9, 10}
     assert all(r["signal"] in ("BUY", "SELL", "HOLD", "MIXED") for r in snap["strategies"]), snap["strategies"]
-    assert snap["skipped"][0]["n"] == 5
+    assert snap["skipped"] == [] and "News" not in json.dumps(snap)                    # News trading was archived: it is nowhere on the dashboard
     names = [c["name"] for c in snap["connections"]]
     assert names == ["Binance market data", "Binance demo account"]
     assert snap["connections"][0]["status"] == "connected"

@@ -34,8 +34,7 @@ def fails(issues, text):
 def test_clean_synthetic_data_is_ready(clean):
     issues, status = run(clean)
     assert not [i for i in issues if i.level == "FAIL"], [i for i in issues if i.level == "FAIL"]
-    assert {n: st for n, st in status.items() if n != 5} == {n: "READY" for n in (1, 2, 3, 4, 6, 7, 8, 9, 10)}
-    assert status[5] == "SKIPPED"
+    assert status == {n: "READY" for n in (1, 2, 3, 4, 6, 7, 8, 9, 10)}                # number 5 (News trading, archived) is not in the table
 
 
 def test_missing_hours_are_caught(clean):
@@ -101,11 +100,11 @@ def test_missing_funding_for_one_altcoin_blocks_only_the_strategy_that_trades_it
     assert all(st == "READY" for n, st in status.items() if n not in (9, 5))
 
 
-def test_news_trading_is_skipped_not_blocked_and_news_data_is_not_required(clean):
+def test_news_data_is_not_required_and_the_archived_news_strategy_is_not_in_the_table(clean):
     d = copy.deepcopy(clean)
     d.news = None
     issues, status = run(d)
-    assert not [i for i in issues if i.level == "FAIL"] and status[5] == "SKIPPED"
+    assert not [i for i in issues if i.level == "FAIL"] and 5 not in status and len(status) == 9
 
 
 def test_irregular_funding_spacing_is_reported(clean):

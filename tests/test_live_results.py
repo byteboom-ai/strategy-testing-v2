@@ -94,13 +94,13 @@ def test_backtest_figures_load_from_the_saved_trade_files_and_match_the_report()
             assert b["net"] == pytest.approx(r["net_pnl"], abs=0.005)                   # exactly the published net $
             assert b["win_rate"] == pytest.approx(r["win_rate_pct"], abs=0.05)
             assert set(b["exits"]) == set(rs.EXIT_KEYS)
-    assert bt[4]["trades"] == 0 and 5 not in bt                                         # strategy 4: no trades; strategy 5 skipped
+    assert bt[4]["trades"] == 0 and 5 not in bt                                         # strategy 4: no trades; number 5 (archived) is not loaded
 
 
-def test_backtest_is_shown_next_to_live_and_the_skipped_strategy_is_stated():
+def test_backtest_is_shown_next_to_live_and_no_strategy_is_listed_as_skipped():
     rows = rs.strategy_results([], [], {1: "Trend following", 6: "x"}, rs.load_backtest())
     assert rows[0]["backtest"]["trades"] == 84 and rows[0]["backtest"]["net"] == pytest.approx(-49.38, abs=0.05)
-    assert 5 in rs.SKIPPED and "skipped" in rs.SKIPPED[5]
+    assert rs.SKIPPED == {}
 
 
 def test_missing_backtest_folder_does_not_break_anything(tmp_path):
@@ -122,7 +122,7 @@ def test_text_report_is_readable_and_states_its_caveats():
     rows = rs.strategy_results([tr(1, 2.0), tr(1, -1.0)], [], NAMES, rs.load_backtest())
     txt = rs.to_text(rows, "Binance demo account (real fills, real fees)", "2026-12-22T10:00:00+00:00")
     assert "Trend following" in txt and "net +1.00 USDT" in txt and "Backtest (6 months" in txt and "Too early to judge (2 of 10 trades)" in txt
-    assert "skipped" in txt and "Manual test trades are excluded" in txt and "judged only after 10" in txt.replace("A strategy is only judged after", "judged only after")
+    assert "News" not in txt and "skipped" not in txt and "Manual test trades are excluded" in txt and "judged only after 10" in txt.replace("A strategy is only judged after", "judged only after")
 
 
 # ---------------------------------------------------------------- monitor + server

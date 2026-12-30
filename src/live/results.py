@@ -17,7 +17,7 @@ RESULTS_DIR = Path(__file__).resolve().parents[2] / "results"
 MIN_TRADES = 10            # below this many closed trades a strategy's result is shown but NOT judged
 EXIT_KEYS = ("sl", "signal", "time")
 EXIT_LABEL = {"sl": "stop-loss", "signal": "signal", "time": "24h limit", "other": "other"}
-SKIPPED = {5: "News trading: skipped (no suitable data source)"}
+SKIPPED: dict = {}         # strategies that are in the set but switched off, with the reason. None today: News trading (5) was archived and left the set
 
 
 def _num(v):
