@@ -107,3 +107,11 @@ period_hours = 4                # one extension lasts this long; then a new deci
 review_lead_minutes = 45        # Claude is asked this long before a limit is reached
 decision_max_age_minutes = 60   # an extension needs a decision not older than this
 absolute_max_hours = 72         # no trade is held longer than this, whatever the advisor says
+
+# Short selling. Today eight of the nine strategies only buy (Pairs trading is the one that also sells short). With this switch the
+# five strategies that have a natural short side (1 Trend following, 2 Mean reversion, 6 Dual momentum, 7 MVRV, 8 Fear & Greed) may also
+# bet on a fall, with the mirror image of their buy rule (src/strategies/variants.py). It applies to the paper record and to demo trades.
+# The short rules were tested offline on one falling six-month period only (results_variants_study/REPORT.md): that is not proof.
+[strategies]
+shorts = false                  # false = every strategy as always. true = all five. Or a list of strategy numbers, for example [1, 6, 8].
+                                # V2_SHORTS in the environment wins over this line (a server is set this way: true, false or 1,6,8).

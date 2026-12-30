@@ -911,3 +911,61 @@ strategy's own signal strength (0 to 100) at the moment that trade opened, as a 
 strength (volatility targeting is always in the market). The backtest stays where it belongs, on the Strategies tab. The bot still
 sends the old grade in its data; the page no longer shows it. Where the demo book has no time limit the page says "no limit" instead
 of a countdown. Looked at in a browser with sample trades (dark, light, narrow); not yet seen with real trades.
+
+## 23. Short selling: an owner switch (30 December 2026) - BUILT, off in the file; tested with a fake exchange only
+
+**Why.** Eight of the nine strategies only ever buy: signal on = long, signal off = no trade. Only Pairs trading sells short (one
+coin against the other). In a falling market such a bot can only lose or wait. The owner asked for both directions.
+
+**What the bot trades.** USD-M futures on the Binance DEMO account, nothing else. The order code cannot touch spot; the spot demo
+account is only read for its balances. Funding carry, the one strategy that needs a spot purchase, is not executed on demo.
+
+**The switch.** `V2_SHORTS` on a server, or `shorts` in `[strategies]` of `config/v2.toml`. Off in the file.
+
+| Value | Meaning |
+|---|---|
+| empty or `false` | every strategy exactly as before (the bot builds the untouched strategy classes) |
+| `true` | the five strategies below may also sell short |
+| numbers, for example `1,6,8` | only those of the five |
+| anything else | the bot refuses to start |
+
+| Strategy | Buys when (unchanged) | Sells short when (new, the mirror image) | A short trade ends when |
+|---|---|---|---|
+| 1 Trend following | price above the 50-day average, and that above the 200-day | price below the 50-day, and that below the 200-day | either stops being true |
+| 2 Mean reversion | price below the lower band, RSI under 35 | price above the upper band, RSI over 65 | price back under the 20-day average |
+| 6 Dual momentum | the stronger of BTC and ETH, if its 30-day return is above zero | neither coin is above zero: the weaker one | a coin turns positive, or the other becomes the weaker |
+| 7 MVRV | MVRV below 1 | MVRV above 2.5 | MVRV below 1 |
+| 8 Fear & Greed | index at 25 or lower | index at 75 or higher | index at 45 or lower |
+
+Not in the switch: Volatility targeting (it has no direction, only a size), Pairs trading (already long one coin and short the other),
+Funding carry (a hedge), and Top-3 (a short side splits its 200 USDT over six trades of 33 USDT, under the smallest BTC order of 50).
+
+**How it is built.** `src/strategies/variants.py` holds one class per strategy that inherits the strategy and adds the short rule. No
+strategy file changed. `variants.active(())` returns the same objects as `strategies.get()`; the tests compare every answer of a
+variant without the option with its strategy. The stop-loss, the 4-hour minimum, the exposure caps, the order checks and Claude's
+checks are the same for a short trade as for a long one; they were already direction-aware for Pairs trading. The money per strategy
+does not change, so the worst-case exposure (1,600 USDT) does not change.
+
+**Two trades, not a pair.** A signal that is long one coin and short another used to mean Pairs trading: both sides open together or
+not at all, and Claude is told the trade is one side of a hedge. Trend following with the switch on can be long ETH and short BTC
+for unrelated reasons. Such a strategy says so (`independent_sides`), its signal carries `hedge = False`, each side is checked and
+opened by itself, and Claude is not told it is a pair. Pairs trading is unchanged.
+
+**What is explained.** The strategy description (dashboard, and the question to Claude) names both sides ("To buy: ... To sell
+short: ..."). The readings of a short trade are the short conditions with their own strength; with nothing on, both sets are shown.
+
+**The evidence, and its limit.** `scripts/variants_study.py` (offline, `results_variants_study/REPORT.md`), six months to 20 December
+2026, 1,000 USDT per strategy, no time limit:
+
+| | Today | With short selling | On seven coins | Seven coins and short selling |
+|---|---:|---:|---:|---:|
+| All strategies together (USDT) | -853 | -152 | -1,225 | -754 |
+
+In that period BTC fell 26% and six of the seven coins fell. Any short sale looks good in such a period. 535 of the 700 USDT
+improvement come from 13 short trades of Dual momentum, and 120 from ONE trade of Fear & Greed; the short side of Mean reversion lost
+106. This is one period and a handful of trades: it shows that the short side would have helped in a fall, not that the rules have an
+edge. Trading every strategy on all seven coins made the total worse (Dual momentum went from +378 to -323), and at 200 USDT a strategy
+seven coins means 29 USDT a trade, under the smallest BTC order: that part was studied and NOT built.
+
+**Not checked:** a short trade of these strategies on the real demo exchange (only the fake exchange and Pairs trading's own demo
+history), and the short rules in a rising market.

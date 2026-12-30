@@ -27,6 +27,8 @@ HOLD_EXTENSION_NAME = "V2_HOLD_EXTENSION"                  # optional: exactly "
 #                                                            switch of its own: acting (stop, exit) never brings staying past 24 hours with
 #                                                            it. The conditions of an extension ([hold] min_profit and the rest) are
 #                                                            settings of the file only.
+SHORTS_NAME = "V2_SHORTS"                                  # optional: "true", "false" or strategy numbers ("1,6,8"); wins over [strategies] shorts.
+SHORTABLE = (1, 2, 6, 7, 8)                                # the strategies that have a short side (src/strategies/variants.py)
 TIME_LIMIT_NAME = "V2_TIME_LIMIT"                          # optional: exactly "true" or "false"; wins over [hold] time_limit_enabled.
 #                                                            false = DEMO trades are not closed at 24 hours at all: the stop-loss, the
 #                                                            strategy's exit signal or a checked EXIT ends them. The paper record keeps
@@ -72,6 +74,25 @@ def _true_or_false(setting: str, name: str, value: str) -> dict:
     if word not in ("true", "false"):
         raise ValueError(f"{name} must be true or false")
     return {setting: word == "true"}
+
+
+def shorts_from(value, where: str) -> tuple:
+    """The strategy numbers that may sell short. true = all of SHORTABLE, false = none, or a list of numbers (a file: [1, 6]; a server: "1,6").
+    Anything else is an error, never a guess."""
+    if isinstance(value, bool):
+        return SHORTABLE if value else ()
+    if isinstance(value, str):
+        word = value.strip().lower()
+        if word in ("true", "false"):
+            return SHORTABLE if word == "true" else ()
+        value = [p.strip() for p in word.split(",")] if word else None
+    try:
+        ids = tuple(sorted({int(str(v)) for v in value}))
+        if not ids or any(i not in SHORTABLE for i in ids):
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError(f"{where} must be true, false, or strategy numbers out of {', '.join(map(str, SHORTABLE))} separated by commas") from None
+    return ids
 
 
 def check_port(port: int) -> int:
@@ -380,6 +401,7 @@ class LiveSettings:
     manage: ManageConfig = field(default_factory=ManageConfig)      # Phase 3: tracking and triggers (log only)
     ai: AIConfig = field(default_factory=AIConfig)                  # the advisor (off, mock or real Claude), its limits, and whether Python acts
     hold: HoldConfig = field(default_factory=HoldConfig)            # staying past 24 hours (only with real Claude's decision)
+    shorts: tuple = ()                                              # strategy numbers that may also sell short. Empty = every strategy as it always was
     ai_base_url: str = ""                                           # the address the real advisor is reached at ('' = the provider's own)
     # secrets are kept out of repr/eq so they can never leak through printing or comparison
     _key: str = field(default="", repr=False, compare=False)
@@ -462,6 +484,8 @@ class LiveSettings:
                                             **_true_or_false("execute", AI_EXECUTE_NAME, e("AI_EXECUTE"))})),
             hold=HoldConfig.from_config({**(cfg.get("hold") or {}), **_true_or_false("extension_enabled", HOLD_EXTENSION_NAME, e("HOLD_EXTENSION")),
                                          **_true_or_false("time_limit_enabled", TIME_LIMIT_NAME, e("TIME_LIMIT"))}),
+            shorts=(shorts_from(e("SHORTS"), SHORTS_NAME) if e("SHORTS").strip()
+                    else shorts_from((cfg.get("strategies") or {}).get("shorts", False), "config [strategies] shorts")),
             ai_base_url=check_ai_url(e("ANTHROPIC_BASE_URL", ai.base_url)),
             _ai_token=e("ANTHROPIC_AUTH_TOKEN"),
             _ai_key=e("ANTHROPIC_API_KEY"),

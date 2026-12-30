@@ -236,6 +236,9 @@ def main() -> int:
     token = None if args.once else new_run_token()            # from here on this program says in RUNNING.json that it works on the records
     if token:
         mark_running(s.state_dir, "bot", token)
+    if s.shorts:
+        print(f"SHORT SELLING is switched on for strategy {', '.join(map(str, s.shorts))} (V2_SHORTS, or [strategies] shorts): these also bet on a "
+              "fall, with the mirror image of their own rule. Every other strategy is unchanged.")
     mon = Monitor(s, demo=demo, dryrun=dry, safety=guard, executor=execu, demo_market=market, startup=startup, manager=parts["manager"],
                   actor=parts["actor"], hold=parts["hold"], clock_watch=parts["watch"], run_token=token)
     parts["attach"](mon)                                       # read only: the last reconciliation result and its age

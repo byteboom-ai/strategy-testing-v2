@@ -35,6 +35,9 @@ services:
       # V2_TIME_LIMIT: empty or true = demo trades are closed at 24 hours | false = NO 24-hour close on demo trades: the stop-loss, the
       # strategy's exit signal or a checked EXIT ends them (not together with V2_HOLD_EXTENSION=true: there is nothing to extend).
       V2_TIME_LIMIT: ${V2_TIME_LIMIT:-}
+      # V2_SHORTS: empty or false = every strategy as always (only Pairs trading sells short) | true = Trend following, Mean reversion,
+      # Dual momentum, MVRV and Fear & Greed may also SELL SHORT, with the mirror image of their buy rule | numbers such as 1,6,8 = only those.
+      V2_SHORTS: ${V2_SHORTS:-}
       V2_AI_PROVIDER: ${V2_AI_PROVIDER:-}
       V2_CLAUDE_CODE_OAUTH_TOKEN: ${V2_CLAUDE_CODE_OAUTH_TOKEN:-}
     volumes: ["state_v2:/app/state_v2"]      # the trade records. Deleting this volume deletes them.

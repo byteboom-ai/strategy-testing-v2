@@ -80,10 +80,11 @@ def _strategy(t: dict, st, reading, docs, hold_limit_hours) -> dict:
     return out
 
 
-def _pair(t: dict, others: list, prices, now, names: dict):
-    """The other side of a hedge: the same strategy holds another coin in the opposite direction. None for an ordinary trade."""
+def _pair(t: dict, others: list, prices, now, names: dict, separate=()):
+    """The other side of a hedge: the same strategy holds another coin in the opposite direction. None for an ordinary trade, and for a
+    strategy in `separate` (short selling switched on: its long on one coin and its short on another are two bets, not one)."""
     sid = strategy_id(t["key"])
-    sides = [o for o in others if sid is not None and strategy_id(o["key"]) == sid and o["dir"] == -t["dir"]]
+    sides = [o for o in others if sid is not None and sid not in separate and strategy_id(o["key"]) == sid and o["dir"] == -t["dir"]]
     if not sides:
         return None
     mine, rows = _usd(t, _price(prices, t["coin"])), [_row(o, prices, now, names) for o in sides]
@@ -115,7 +116,7 @@ def build(trade: dict, *, now, trades: list, prices, strategies: list, reading, 
     st = by_id.get(strategy_id(trade.get("key")))
     return dict(
         strategy=_part(lambda: _strategy(trade, st, reading, docs, hold_limit_hours)) if st is not None else dict(unknown="the strategy of this trade is not in the active list"),
-        pair=_part(lambda: _pair(trade, others, prices, now, names)),
+        pair=_part(lambda: _pair(trade, others, prices, now, names, [i for i, x in by_id.items() if getattr(x, "independent_sides", False)])),
         other_trades=_part(lambda: [_row(o, prices, now, names) for o in others]),
         account=_part(account) if callable(account) else dict(unknown="not given"),
         market=_part(lambda: _market(trade["coin"], now, candles_1h, candles_4h, atr_average)),

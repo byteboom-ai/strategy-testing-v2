@@ -58,6 +58,8 @@ class Signal:
     exit_ok: bool = False                     # True only when this candle and all data behind it were checked and are current
     exit_block: str = "not checked"           # why exit_ok is False (shown on the dashboard)
     table: object = None                      # the strategy's own answers per candle and coin, with gaps left as gaps (NaN)
+    hedge: bool = True                        # a long and a short asked for together are the two sides of ONE bet (Pairs trading). False = a
+                                              # strategy with short selling switched on: its long and its short are separate trades
 
 
 class Book:
@@ -234,7 +236,7 @@ class Book:
         are not asked for again in this hour. A broker without an opinion (the paper book, the dry run) changes nothing."""
         if not wanted:
             return False
-        together = len(wanted) > 1 and not sg.carry and any(p["dir"] > 0 for p in wanted) and any(p["dir"] < 0 for p in wanted)
+        together = len(wanted) > 1 and not sg.carry and sg.hedge and any(p["dir"] > 0 for p in wanted) and any(p["dir"] < 0 for p in wanted)
         if together and self._notify("can_open_together", wanted, now) is False:
             for p in wanted:
                 self._remember(p["entry_key"])

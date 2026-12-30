@@ -9,7 +9,7 @@ import time
 import numpy as np
 import pandas as pd
 
-from .. import strategies
+from ..strategies import variants
 from ..config import ExecConfig
 from ..indicators import atr
 from .book import Book, Signal
@@ -68,7 +68,7 @@ class Monitor:
         self.cfg = ExecConfig()
         self.book = book or Book(self.cfg, settings.state_dir / "live_state.json", settings.reference_capital,
                                  settings.enter_existing_signals)
-        self.strategies = strategy_list if strategy_list is not None else strategies.get()
+        self.strategies = strategy_list if strategy_list is not None else variants.active(getattr(settings, "shorts", ()))     # () = strategies.get()
         self._raw: dict[int, dict] = {}            # sid -> latest signal row (recomputed when new data arrives)
         self._raw_version = -1
         self._snap: dict = {}
@@ -137,7 +137,8 @@ class Monitor:
                      and self.feed.candles_fresh(st.timeframe))
             r["exit_block"] = r["problem"] or ("" if fresh else f"the newest completed {st.timeframe} candle has not arrived")
             out.append(Signal(st.id, st.name, st.timeframe, r["time"] if r["time"] is not None else now, r["weights"], r["atr"], fresh=fresh,
-                              carry=st.id == 4, error=r["error"], exit_ok=not r["exit_block"], exit_block=r["exit_block"], table=r["table"]))
+                              carry=st.id == 4, error=r["error"], exit_ok=not r["exit_block"], exit_block=r["exit_block"], table=r["table"],
+                              hedge=not getattr(st, "independent_sides", False)))
         return out
 
     # ------------------------------------------------------------------ one cycle
@@ -750,5 +751,6 @@ class Monitor:
             open_trades=open_rows, recent_trades=recent, desk=self._desk_view(now, px), prices=dict(px),
             min_hold=self.cfg.min_hold_hours, max_hold=self.cfg.max_hold_hours, poll_seconds=self.s.poll_seconds,
             demo_max_hold=None if self.executor is None else getattr(getattr(getattr(self.executor, "book", None), "cfg", None), "max_hold_hours", self.cfg.max_hold_hours),
+            shorts=[st.id for st in self.strategies if getattr(st, "shorts", False)],      # strategy numbers that may also sell short (owner switch; empty = none)
             error=self.displaced or self.last_cycle_error or (self.startup.view()["detail"] if self.startup is not None and self.startup.result.status in ("refused", "limited") else ""),
         )

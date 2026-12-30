@@ -79,7 +79,22 @@ def docs(st) -> dict:
     }
     f = table.get(st.id)
     idea, how, entry, exit_ = f() if f else ((st.__doc__ or "").strip(), "", "", "")
+    short = SHORT_DOCS.get(st.id) if getattr(st, "shorts", False) else None
+    if short:                                                # the owner switched short selling on for this strategy: the mirror image of its rule
+        s_in, s_out = short(g)
+        idea += " Short selling is switched on: it also bets on a fall, with the mirror image of its rule."
+        entry, exit_ = f"To buy: {entry} To sell short: {s_in}", f"A long trade: {exit_} A short trade: {s_out}"
     return dict(idea=idea, how=how, entry=entry, exit=exit_)
+
+
+# the short side in words, for the strategies that have one (src/strategies/variants.py): strategy number -> (entry, exit)
+SHORT_DOCS = {
+    1: lambda g: (f"Price below the {g('fast')}-day average, and the {g('fast')}-day below the {g('slow')}-day.", "Either condition stops being true."),
+    2: lambda g: (f"Price above the upper band and RSI over {100 - g('rsi_max'):g}.", f"Price falls back below the {g('bb_n')}-day average."),
+    6: lambda g: ("Neither coin has a 30-day return above zero: the weaker one is sold short.", "A coin's return turns positive, or the other coin becomes the weaker."),
+    7: lambda g: (f"MVRV rises above {g('sell_above'):g}. The signal then stays on.", f"MVRV falls below {g('buy_below'):g}."),
+    8: lambda g: (f"Index at {100 - g('buy'):g} or higher. The signal then stays on.", f"Index at {100 - g('sell'):g} or lower."),
+}
 
 
 # ------------------------------------------------------------------ the readings, per strategy: (checks, summary, strength 0-100 or None)
@@ -165,6 +180,54 @@ def _pairs(st, d, coin):
 READERS = {1: _trend, 2: _reversion, 3: _vol, 4: _carry, 6: _dual, 7: _mvrv, 8: _fear, 9: _top, 10: _pairs}
 
 
+# ------------------------------------------------------------------ the same readings for the SHORT side (only with short selling switched on)
+def _trend_short(st, d, coin):
+    px = d.panel(st.timeframe, st.bases)[coin]
+    f, s, p = sma(px, st.fast).iloc[-1], sma(px, st.slow).iloc[-1], px.iloc[-1]
+    a, b = p / f - 1, f / s - 1
+    return ([check(f"Price vs {st.fast}-day average", f"{_px(p)} vs {_px(f)} ({_pct(a)})", "below (to sell short)", p < f),
+             check(f"{st.fast}-day vs {st.slow}-day average", f"{_px(f)} vs {_px(s)} ({_pct(b)})", "below (to sell short)", f < s)],
+            f"{coin} is {_pct(a)} from its {st.fast}-day average, and that average is {_pct(b)} from the {st.slow}-day.", _score(min(-a, -b) / 0.05))
+
+
+def _reversion_short(st, d, coin):
+    px = d.panel(st.timeframe, st.bases)[coin]
+    mid, sd, r, p = sma(px, st.bb_n).iloc[-1], px.rolling(st.bb_n).std().iloc[-1], rsi(px, st.rsi_n).iloc[-1], px.iloc[-1]
+    high = mid + st.bb_k * sd
+    return ([check("Price vs upper band", f"{_px(p)} vs {_px(high)}", "above (to sell short)", p > high),
+             check(f"RSI ({st.rsi_n})", f"{r:.1f}", f"over {100 - st.rsi_max:g} (to sell short)", r > 100 - st.rsi_max),
+             check(f"Price vs {st.bb_n}-day average", f"{_px(p)} vs {_px(mid)}", "not below (below = a short trade ends)", p >= mid)],
+            f"{coin} trades at {_px(p)}; the upper band is {_px(high)}, the average {_px(mid)}, RSI {r:.1f}.", _score((p - mid) / (st.bb_k * sd)))
+
+
+def _dual_short(st, d, coin):
+    mom = d.panel(st.timeframe, st.bases).pct_change(st.lookback).iloc[-1]
+    other = next(b for b in st.bases if b != coin)
+    return ([check(f"{coin} and {other} 30-day return", f"{_pct(mom[coin])} and {_pct(mom[other])}", "neither above zero (to sell short)", mom.max() <= 0),
+             check(f"{coin} vs {other}", f"{_pct(mom[coin])} vs {_pct(mom[other])}", "the weaker one (to sell short)", mom[coin] <= mom[other] and mom[coin] < 0)],
+            f"Over 30 days {coin} returned {_pct(mom[coin])} and {other} {_pct(mom[other])}.", _score(min(-mom[other], mom[other] - mom[coin]) / 0.05))
+
+
+def _mvrv_short(st, d, coin):
+    idx = d.panel(st.timeframe, st.bases).index
+    m = d.mvrv.reindex(idx).ffill().shift(1).iloc[-1]
+    return ([check("MVRV", f"{m:.3f}", f"above {st.sell_above:g} switches the short side on", m > st.sell_above),
+             check("Exit level of a short trade", f"{m:.3f}", f"not below {st.buy_below:g} (below = exit)", m >= st.buy_below)],
+            f"MVRV is {m:.3f}. It sells short above {st.sell_above:g} and holds until {st.buy_below:g}.", _score((m - st.buy_below) / (st.sell_above - st.buy_below)))
+
+
+def _fear_short(st, d, coin):
+    idx = d.panel(st.timeframe, st.bases).index
+    f = d.fng.reindex(idx).ffill().iloc[-1]
+    on, off = 100 - st.buy, 100 - st.sell
+    return ([check("Fear & Greed index", f"{f:.0f}", f"{on:g} or higher switches the short side on", f >= on),
+             check("Exit level of a short trade", f"{f:.0f}", f"over {off:g} (at or below = exit)", f > off)],
+            f"The index is {f:.0f} of 100. It sells short at {on:g} or higher and holds until {off:g}.", _score((f - off) / (on - off)))
+
+
+SHORT_READERS = {1: _trend_short, 2: _reversion_short, 6: _dual_short, 7: _mvrv_short, 8: _fear_short}
+
+
 def read(st, data: MarketData, coin: str, when=None) -> dict:
     """The strategy's readings for one coin as of the candle opening at `when` (None = newest). Never raises: problems go into `error`."""
     try:
@@ -175,6 +238,11 @@ def read(st, data: MarketData, coin: str, when=None) -> dict:
         other = side.index[side != cur]
         since = side.index[side.index.get_loc(other[-1]) + 1] if len(other) else None
         checks, summary, strength = READERS[st.id](st, d, coin)
+        short = SHORT_READERS.get(st.id) if getattr(st, "shorts", False) else None
+        if short and cur < 0:                                # a short trade is on: its own conditions and its own strength
+            checks, summary, strength = short(st, d, coin)
+        elif short and cur == 0:                             # nothing on: show what would switch either side on
+            checks = checks + short(st, d, coin)[0]
         return dict(on=cur != 0, side="long" if cur > 0 else "short" if cur < 0 else "flat", weight=num(w.iloc[-1], 4), checks=checks, summary=summary,
                     strength=strength if cur != 0 else None, candle=w.index[-1].isoformat(),
                     since=None if since is None or cur == 0 or st.id == 3 else since.isoformat(), error="")
