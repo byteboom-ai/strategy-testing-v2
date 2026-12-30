@@ -4,7 +4,9 @@ No orders are sent from here. A HALT only stops NEW entries (exits, stop-losses 
 one file (state_v2/HALT.json) that is re-read every cycle, so:  the command-line tool works even if the dashboard hangs, a halt
 survives restarts, and only a deliberate `resume` command clears it (the day's loss baseline is kept; dropping it is a separate option). Two exceptions clear themselves once the problem is gone:
 a reconciliation halt (after several clean comparisons in a row) and a connection halt (after the account has been reachable
-again for a while). Loss-limit, margin, order-error, unknown-order, exit-failed, start-up, system and manual halts always need a person.
+again for a while). Loss-limit, margin, order-error, unknown-order, exit-failed, protection, start-up, system and manual halts always need
+a person. When one of those is raised while a self-clearing halt is in place, it REPLACES that halt (the earlier reason is kept inside
+it): otherwise the earlier halt would clear itself later and take the reason that needs a person with it.
 
 Automatic halts: daily loss >= limit (default 2% of futures equity), reconciliation finding that needs a human, repeated order
 errors, the demo FUTURES account unreadable for too long (a working spot connection does not count), free margin too low.
@@ -33,6 +35,7 @@ ALERT_FILE = "safety_alerts.json"
 CLEAN_CHECKS_TO_RESUME = 3      # reconciliation halt: this many clean comparisons in a row (each a separate exchange reading)
 AUTO_RESUME_AFTER_S = 120.0     # ... and at least this long after the halt; a connection halt: reachable again for this long
 CONNECTED_GAP_S = 120.0         # the last good reading is at most this old = the account is reachable now
+SELF_CLEARING = ("reconcile", "connection")      # halts that clear themselves once their cause is gone. Every other halt needs a person
 
 
 def _now() -> pd.Timestamp:
@@ -82,9 +85,18 @@ class SafetyGuard:
         return h if isinstance(h, dict) else dict(reason="halt file unreadable (treated as halted)", source="system", time=None)
 
     def halt(self, reason: str, source: str = "auto") -> bool:
-        """Create the halt (the FIRST reason is kept). Returns True if this call created it."""
+        """Create the halt (the FIRST reason is kept). One exception: a halt that needs a person replaces one that clears itself, and keeps
+        the earlier reason inside it. Without that, a close-all or a stop-loss alarm raised during a reconciliation or connection halt
+        would be cleared automatically a little later. Returns True if this call created the halt or made it one that needs a person."""
         if self.halt_path.exists():
-            return False
+            h = _read(self.halt_path, None)
+            if not isinstance(h, dict) or h.get("source") not in SELF_CLEARING or source in SELF_CLEARING:
+                return False
+            earlier = dict(reason=h.get("reason"), source=h.get("source"), time=h.get("time"))
+            _write(self.halt_path, dict(reason=reason, source=source, time=self.clock().isoformat(), earlier=earlier))
+            self._event("halt", f"{source}: {reason} (needs a person; it replaces the '{earlier['source']}' halt, which could have cleared itself)")
+            log.error("TRADING HALTED (%s, replaces the self-clearing '%s' halt): %s", source, earlier["source"], reason)
+            return True
         _write(self.halt_path, dict(reason=reason, source=source, time=self.clock().isoformat()))
         self._event("halt", f"{source}: {reason}")
         log.error("TRADING HALTED (%s): %s", source, reason)
@@ -93,7 +105,7 @@ class SafetyGuard:
     # ------------------------------------------------------------------ critical alerts (a position that needs attention NOW)
     def critical(self, key: str, text: str) -> None:
         """Raise (or refresh) a critical alert for one position and make sure trading is halted. Shown on the dashboard until cleared."""
-        self.halt(text, "exit-failed")                                    # no-op when a halt exists (the first reason is kept)
+        self.halt(text, "exit-failed")                                    # no-op when a halt that needs a person exists (the first reason is kept)
         al = _read(self.dir / ALERT_FILE, {}) or {}
         if (al.get(key) or {}).get("text") != text:
             al[key] = dict(text=text, time=self.clock().isoformat())

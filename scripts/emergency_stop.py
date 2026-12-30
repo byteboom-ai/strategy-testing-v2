@@ -210,6 +210,8 @@ def main(argv: list[str]) -> int:
 
         h = g.halted()
         print("HALTED" if h else "not halted", "-", (h or {}).get("reason", ""), (h or {}).get("time", ""))
+        if (h or {}).get("earlier"):
+            print("   before that:", h["earlier"].get("source"), "-", h["earlier"].get("reason"), h["earlier"].get("time") or "")
         st = json.loads((s.state_dir / STATE_FILE).read_text()) if (s.state_dir / STATE_FILE).exists() else {}
         print("loss limit:", f"{s.loss_limit:.0%}", "| day:", st.get("day"), "| loss baseline:", st.get("start_equity"),
               "| first reading of the day:", st.get("first_equity"), "| baseline resets today:", len(st.get("resets") or []))

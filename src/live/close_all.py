@@ -106,7 +106,7 @@ def answer(state_dir: Path, req: dict, report: dict, now=None) -> dict:
 def halt(guard) -> None:
     """Step 1, before anything else, and also when nothing can be closed."""
     if guard is not None:
-        guard.halt(HALT_TEXT, "manual")                                      # (a no-op when a halt exists: the first reason is kept)
+        guard.halt(HALT_TEXT, "manual")      # (a no-op when a halt that needs a person exists; a halt that would clear itself is replaced)
 
 
 def step(ex, guard, now, prices: dict | None = None, carry_on: bool = True) -> None:

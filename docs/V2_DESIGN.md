@@ -156,7 +156,8 @@ Only prices from after the entry fill. The bot looks at the stop in three ways:
 Nothing in the dashboard can send an order: the dashboard only shows the last close-all and its result (row "Close-all").
 
 * The user must confirm explicitly by typing `CLOSE ALL`. Without those words nothing is halted and nothing is sent.
-* It halts new entries first. The halt stays until a person resumes.
+* It halts new entries first. The halt stays until a person resumes, also when a reconciliation or connection halt was there first: the
+  manual halt takes that one's place, so it cannot clear itself (`tests/test_s6_halt_stays.py`).
 * It closes only the quantities in V2's own records and cancels only V2's own order ids, through the executor's normal exit and its gates. The
   `flatten-plan` command lists the whole account, so it is not used as the list.
 * It reads the account again and shows what is really left. "DONE" appears only when V2's records hold no unfinished trade and none of V2's

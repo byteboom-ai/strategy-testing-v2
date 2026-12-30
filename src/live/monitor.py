@@ -237,7 +237,7 @@ class Monitor:
             ex.entry_block = "the start-up check found things on the account that V2 cannot match to its records" if limited else ""
             ex.frozen_sides = set(st.result.frozen) if limited else set()
             if limited and self.safety is not None:
-                self.safety.halt("start-up check: " + st.result.text[:260], "startup")      # (a no-op when a halt exists already)
+                self.safety.halt("start-up check: " + st.result.text[:260], "startup")      # (kept as it is when a halt that needs a person exists already)
         return st.manages
 
     def _executor_cycle(self, now, sigs, signal_px, ok) -> None:
