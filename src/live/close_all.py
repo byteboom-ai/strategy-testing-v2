@@ -33,7 +33,7 @@ log = logging.getLogger("live.close_all")
 
 REQUEST_FILE = "CLOSE_ALL.json"
 PHRASE = "CLOSE ALL"                       # what a person types to confirm
-REASON = "manual"                          # the exit reason in the trade records
+REASON = "manual"                          # the exit reason in the trade records (book.close_by_person writes the same word)
 HALT_TEXT = "close-all: a person asked to close every open trade of Version 2"
 ACTIVE_MINUTES = 10                        # a request that is not finished after this long is ended and says what is left
 ACTIVE, FINAL = ("requested", "working"), ("done", "not_done", "blocked", "withdrawn")
@@ -122,7 +122,7 @@ def step(ex, guard, now, prices: dict | None = None, carry_on: bool = True) -> N
             continue
         price = (prices or {}).get(leg["coin"])
         try:
-            if not ex.book.close_by_decision(key, pd.Timestamp(now), price, REASON):          # the usual way: the book closes, the executor sells
+            if not ex.book.close_by_person(key, pd.Timestamp(now), price):                    # the usual way: the book closes, the executor sells
                 ex.close_leg(dict(key=key, reason=REASON, exit_price=price), now)             # a trade without a book position
         except Exception as e:  # noqa: BLE001   (one trade that fails must not stop the others)
             log.exception("close-all: %s could not be started", key)

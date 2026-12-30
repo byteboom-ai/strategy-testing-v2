@@ -10,6 +10,7 @@ The rules these tests hold it to:
   * with execution off, without the typed words, or with an unreadable account, nothing is sent.
 """
 import json
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -26,6 +27,7 @@ from tests.test_v2_database_isolation import script
 from tests.test_v2_separation import reading
 
 M = pd.Timedelta(minutes=1)
+ROOT = Path(__file__).resolve().parents[1]
 PX = {"BTC": 45000.0, "ETH": 3000.0}
 THEIRS = ("ETHUSDT", "SHORT")                                   # a position somebody else holds on the same demo account
 
@@ -159,6 +161,13 @@ def test_running_it_twice_sends_nothing_twice(tmp_path):
     n = len(fx.requests)
     ca.step(ex, g, T0 + 5 * M, PX)                                                                   # everything is closed: nothing at all is sent
     assert not writes(fx, n) and ca.survey(ex, reading(fx))["status"] == "done" and len(ex.trades) == 3
+
+
+def test_only_the_close_all_command_uses_the_books_close_by_a_person_and_it_never_uses_the_ai_exit():
+    src = ROOT / "src" / "live"
+    assert sorted(f.name for f in src.glob("*.py") if "close_by_person(" in f.read_text(encoding="utf-8")) == ["book.py", "close_all.py"]
+    text = (src / "close_all.py").read_text(encoding="utf-8")
+    assert "close_by_decision" not in text and "replace_stop" not in text and "ai_actions" not in text
 
 
 # ====================================================================== the request file

@@ -163,6 +163,15 @@ class Book:
         self.save()
         return True
 
+    def close_by_person(self, key: str, now: pd.Timestamp, price: float | None) -> bool:
+        """Close ONE position because a person ordered it (the close-all command, reason "manual"). The same path as every other exit: the
+        broker is told and sells that trade's own quantity. Not for the AI: its exits go through close_by_decision and the checks before it."""
+        if key not in self.positions or self._is_frozen(self.positions[key]):
+            return False
+        self._close(key, pd.Timestamp(now), float(price) if price is not None else None, "manual")
+        self.save()
+        return True
+
     def _time_exit(self, pos, now, px) -> str:
         """The exit reason at or after the holding limit, or '' when a hold policy lets the trade stay. Anything unclear closes it."""
         if self.hold_policy is None:
