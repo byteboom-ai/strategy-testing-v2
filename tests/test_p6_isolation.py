@@ -29,7 +29,7 @@ def text_of(name):
 def test_the_real_advisor_knows_nothing_of_binance_orders_files_or_the_bots_state():
     mods = imports(SRC / "claude_advisor.py")
     assert mods == {"__future__", "__future__.annotations", "json", "time", "settings", "settings.AIConfig", "settings.drop_ambient_ai_env", "settings.redact",
-                    "anthropic"}
+                    "anthropic", "claude_code_advisor", "claude_code_advisor.build"}        # the last two: the hand-over for a subscription
     t = text_of("claude_advisor.py")
     for word in ("fapi", "OrderClient", "DemoClient", "replace_stop", "close_by_decision", "open(", "Path(", "os.environ", "getenv",
                  "subprocess", "tools=", "tool_choice", "BINANCE_"):
@@ -55,7 +55,12 @@ def test_the_advisor_is_given_no_secret_and_the_credential_is_read_in_one_place_
     assert readers == ["settings.py"]                                # the environment is read for it in the settings, nowhere else
     for f in list(SRC.glob("*.py")) + list((ROOT / "scripts").glob("*.py")):
         t = f.read_text(encoding="utf-8")
-        assert "CLAUDE_CODE_OAUTH" not in t and ".credentials.json" not in t and ".claude/" not in t and "claude -p" not in t, f.name      # no terminal-login credential is ever read
+        assert ".credentials.json" not in t and ".claude/" not in t and "claude -p" not in t, f.name      # nobody's saved terminal login is ever read
+        if f.name not in ("settings.py", "claude_code_advisor.py", "ai_connection_test.py"):       # the subscription token: named in these, and only
+            assert "CLAUDE_CODE_OAUTH" not in t, f.name                                               # claude_code_advisor.py hands it to the program
+    users = sorted(f.name for f in list(SRC.glob("*.py")) + list((ROOT / "scripts").glob("*.py")) if "claude_code_token(" in f.read_text(encoding="utf-8"))
+    assert users == ["claude_code_advisor.py", "settings.py"]
+    assert "TOKEN_VARIABLE" not in text_of("settings.py") and "CLAUDE_CODE_OAUTH" not in text_of("claude_advisor.py")
     s = LiveSettings()
     assert "token" not in json.dumps(s.public_view()).lower().replace("tokens", "") or "_ai_token" not in json.dumps(s.public_view())
 

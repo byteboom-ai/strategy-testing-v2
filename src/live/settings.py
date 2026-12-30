@@ -18,7 +18,9 @@ PREFIX = "V2_"
 ENV_FILE, CONFIG_FILE = ".env.v2", "config/v2.toml"
 AI_TOKEN_NAME, AI_KEY_NAME, AI_URL_NAME = "V2_ANTHROPIC_AUTH_TOKEN", "V2_ANTHROPIC_API_KEY", "V2_ANTHROPIC_BASE_URL"
 DASH_PASSWORD_NAME = "V2_DASHBOARD_PASSWORD"               # set = the dashboard asks for a name and this password (needed on a server)
-SECRET_NAMES = ("V2_BINANCE_DEMO_API_KEY", "V2_BINANCE_DEMO_API_SECRET", AI_TOKEN_NAME, AI_KEY_NAME, DASH_PASSWORD_NAME)
+CC_TOKEN_NAME = "V2_CLAUDE_CODE_OAUTH_TOKEN"               # a Claude subscription token (`claude setup-token`), for [ai] provider = "claude_code"
+AI_PROVIDER_NAME = "V2_AI_PROVIDER"                        # optional: which door real mode uses (not a secret); wins over the settings file
+SECRET_NAMES = ("V2_BINANCE_DEMO_API_KEY", "V2_BINANCE_DEMO_API_SECRET", AI_TOKEN_NAME, AI_KEY_NAME, DASH_PASSWORD_NAME, CC_TOKEN_NAME)
 DEFAULT_PORT, V1_PORT = 8766, 8765
 DEFAULT_STATE_DIR = "state_v2"
 
@@ -158,7 +160,9 @@ class ManageConfig:
 
 
 AI_MODES = ("off", "mock", "real")  # any other word stops the start. "real" asks Claude; it is never replaced by the mock
-AI_PROVIDERS = ("anthropic",)
+# "anthropic"   = this bot asks the provider itself, with an API credential that is billed per question
+# "claude_code" = this bot starts the Claude Code program for each question, with a Claude subscription token (claude_code_advisor.py)
+AI_PROVIDERS = ("anthropic", "claude_code")
 AI_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
@@ -354,6 +358,7 @@ class LiveSettings:
     _secret: str = field(default="", repr=False, compare=False)
     _ai_token: str = field(default="", repr=False, compare=False)
     _ai_key: str = field(default="", repr=False, compare=False)
+    _cc_token: str = field(default="", repr=False, compare=False)
     dash_user: str = "admin"                                        # the name the dashboard asks for, when a password is set
     _dash_password: str = field(default="", repr=False, compare=False)
 
@@ -369,11 +374,18 @@ class LiveSettings:
 
     def ai_problem(self) -> str:
         """Why real mode cannot start ('' = it can). Names only, never a value."""
+        if self.ai.provider == "claude_code":
+            return "" if self._cc_token else (f"{CC_TOKEN_NAME} is not set (in .env.v2 or the environment). "
+                                              "Make a token with `claude setup-token` on a computer where you are logged in to Claude")
         if self._ai_token and self._ai_key:
             return f"both {AI_TOKEN_NAME} and {AI_KEY_NAME} are set; set exactly one"
         if not (self._ai_token or self._ai_key):
             return f"neither {AI_TOKEN_NAME} nor {AI_KEY_NAME} is set (in .env.v2 or the environment)"
         return ""
+
+    def claude_code_token(self) -> str:
+        """Only for the advisor that starts the Claude Code program. Never put the result in a log, UI, record or response."""
+        return self._cc_token
 
     def ai_credentials(self) -> dict:
         """Only for the real advisor's client. Never put the result in a log, UI, record or response."""
@@ -417,11 +429,12 @@ class LiveSettings:
             demo_spot_url=e("BINANCE_DEMO_SPOT_URL"),
             state_dir=ROOT / e("STATE_DIR", state.get("dir", DEFAULT_STATE_DIR)),
             manage=ManageConfig.from_config(cfg.get("manage")),
-            ai=(ai := AIConfig.from_config(cfg.get("ai"))),
+            ai=(ai := AIConfig.from_config({**(cfg.get("ai") or {}), **({"provider": e("AI_PROVIDER").strip().lower()} if e("AI_PROVIDER") else {})})),
             hold=HoldConfig.from_config(cfg.get("hold")),
             ai_base_url=check_ai_url(e("ANTHROPIC_BASE_URL", ai.base_url)),
             _ai_token=e("ANTHROPIC_AUTH_TOKEN"),
             _ai_key=e("ANTHROPIC_API_KEY"),
+            _cc_token=e("CLAUDE_CODE_OAUTH_TOKEN"),
             _key=e("BINANCE_DEMO_API_KEY"),
             _secret=e("BINANCE_DEMO_API_SECRET"),
             dash_user=e("DASHBOARD_USER", "admin"),

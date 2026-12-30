@@ -806,3 +806,35 @@ What is in the repository for this: `docker-compose.coolify.yml`, the dashboard 
 
 Order of the first deploy: 1. stop every other bot on this demo account; 2. deploy with `V2_EXECUTION_MODE=off` and read the dashboard
 (connections green, account empty, first start passed); 3. set `V2_EXECUTION_MODE=demo` and redeploy; 4. arm in the terminal; 5. restart.
+
+## 19. Real Claude through a Claude subscription - BUILT, off; tested with a fake program only, not yet run against Claude
+
+The owner wants the advisor to use a Claude subscription and not an API credential billed per question (30 December 2026).
+
+* **What is allowed.** Anthropic's documentation: `claude setup-token` makes a one-year token "for CI pipelines, scripts, or other
+  environments where interactive browser login isn't available"; the subscription login is "designed to support ordinary use of Claude
+  Code and other native Anthropic applications"; programs that talk to Claude themselves "should use API key authentication". So a
+  subscription token may be used by the unmodified Claude Code program and must not be sent by this bot's own code. The documentation
+  also says plan limits "assume ordinary, individual usage"; it does not say whether a bot that runs all day counts. That judgement is
+  the owner's.
+* **How it is built.** `[ai] provider = "claude_code"` (or `V2_AI_PROVIDER=claude_code`, which wins over the file) chooses a second door:
+  `claude_code_advisor.py` starts the `claude` program once per question (`-p`, JSON output, the same instructions, the same answer
+  format) and reads the one result it prints. `claude_advisor.build` hands over to it; the API door refuses this provider, and the
+  subscription token has its own name (`V2_CLAUDE_CODE_OAUTH_TOKEN`), so it cannot end up in an API request by mistake.
+* **What the program gets.** No tools (`--tools ""`), no settings, plugins, MCP servers or commands of anyone, no saved session,
+  permission mode "dontAsk". An empty folder and a home folder of its own. An environment made from a short fixed list (PATH and the
+  like) plus the token: no `V2_...` name, so no Binance key and no dashboard password. It cannot read the bot's folder or records.
+* **What comes back** is untrusted text and goes through `decisions.check` and every later check exactly like the other advisors'.
+  Nothing about acting changes: `[ai] execute`, the actor and the hold policy are as in section 14.
+* **Money and limits.** Nothing is billed per question. The program reports what the question would have cost at API prices; that is
+  recorded as the cost, so `daily_budget_usd` also limits how much of the subscription the bot uses. The subscription's own limits are
+  shared with the owner's own use of Claude: when they are reached the bot gets no answer ("rate_limit"), the stop-loss stays, and
+  stops, strategy exits and the 24-hour close go on as always.
+* **On the server.** The Docker image carries a fixed version of the program (`CLAUDE_CODE_VERSION` in the Dockerfile) that does not
+  update itself. The Coolify file passes `V2_AI_PROVIDER` and `V2_CLAUDE_CODE_OAUTH_TOKEN` (both empty until this step).
+* **Not known yet:** whether the real program answers in the expected shape with a real token (the fields were read from a refused
+  made-up token and from the documentation), how long one question takes (the program's own start is part of the time limit), and
+  whether the model name in `[ai] model` is available to the subscription. The one-question test answers all three.
+
+Order, each step only after the one before was looked at: 1. one question about an invented trade (`scripts/ai_connection_test.py --send`);
+2. real mode with `execute = false` (records only); 3. `scripts/ai_usage_report.py`; 4. only then a decision about acting.

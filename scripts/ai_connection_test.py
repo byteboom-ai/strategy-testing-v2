@@ -64,10 +64,15 @@ def advisor_for(s, cfg):
 def plan(s, cfg, request, say) -> None:
     kind = "NONE" if s.ai_problem() else "set"                             # (the value is read in one place only, when the advisor is built)
     say(f"Model: {cfg.model}   effort: {cfg.effort}   answer limit: {cfg.max_output_tokens} tokens   time limit: {cfg.timeout_seconds:g} seconds")
-    say(f"Address: {s.ai_base_url or cfg.base_url or ca.DEFAULT_URL}   credential in .env.v2: {kind}   answer held to the JSON format: {'yes' if cfg.structured_output else 'no'}")
+    if cfg.provider == "claude_code":
+        say(f"Through: the Claude Code program, with a Claude subscription token   token: {kind}   answer held to the JSON format: {'yes' if cfg.structured_output else 'no'}")
+    else:
+        say(f"Address: {s.ai_base_url or cfg.base_url or ca.DEFAULT_URL}   credential in .env.v2: {kind}   answer held to the JSON format: {'yes' if cfg.structured_output else 'no'}")
     say(f"The question: {len(ca.SYSTEM) + len(ca.question(request)):,} characters (instructions and one invented BTC trade).")
     say(f"The most this one question can cost: about {ca.worst_case(cfg, request):.4f} USD "
         f"(at {cfg.price_in_per_mtok:g} USD per million tokens in and {cfg.price_out_per_mtok:g} out, from config/v2.toml).")
+    if cfg.provider == "claude_code":
+        say("A subscription is not billed per question: that figure is what the question counts as against the bot's daily budget.")
 
 
 def judge(cfg, text: str, took: float) -> dict:
@@ -93,6 +98,14 @@ HINTS = {
 }
 
 
+SUBSCRIPTION_HINTS = {
+    "auth": "The subscription token was not accepted. Make a new one with `claude setup-token` and put it in V2_CLAUDE_CODE_OAUTH_TOKEN.",
+    "rate_limit": "The usage limit or rate limit of the Claude subscription was reached. Try again later.",
+    "bad_request": "The question was not accepted as built (the model name in [ai] may not be available to this subscription). Report this message.",
+    "provider": "The Claude Code program did not give an answer. See the message above.",
+}
+
+
 def main(argv: list[str], ask=input, say=print) -> int:
     s = LiveSettings.from_env()
     cfg = dataclasses.replace(s.ai, mode=ca.NAME, execute=False)           # a copy in memory, for this one question; the file is not touched
@@ -112,7 +125,8 @@ def main(argv: list[str], ask=input, say=print) -> int:
         typed = argv[argv.index("--confirm") + 1] if argv.index("--confirm") + 1 < len(argv) else ""
     else:
         try:
-            typed = ask(f"This sends ONE paid question to {cfg.model}. Type {PHRASE} to go on: ")
+            typed = ask(f"This sends ONE {'question through your Claude subscription' if cfg.provider == 'claude_code' else 'paid question'} "
+                        f"to {cfg.model}. Type {PHRASE} to go on: ")
         except (EOFError, KeyboardInterrupt):
             typed = ""
     if typed.strip() != PHRASE:
@@ -128,7 +142,7 @@ def main(argv: list[str], ask=input, say=print) -> int:
     except ca.AdvisorFailure as e:
         paid = getattr(e, "paid", None)
         say(f"FAILED ({e.kind}): {e}")
-        say(HINTS.get(e.kind, "See the message above."))
+        say((SUBSCRIPTION_HINTS if cfg.provider == "claude_code" else {}).get(e.kind) or HINTS.get(e.kind, "See the message above."))
         if paid:
             say(f"Charged: {paid['tokens_in']:,} tokens in, {paid['tokens_out']:,} out, about {paid['cost']:.4f} USD, after {paid['latency']:.1f} seconds.")
         return 1

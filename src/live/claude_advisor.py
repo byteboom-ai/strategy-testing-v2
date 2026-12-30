@@ -222,10 +222,14 @@ class _Paid(AdvisorFailure):
         self.paid = paid
 
 
-def build(settings, cfg: AIConfig | None = None) -> RealAdvisor:
+def build(settings, cfg: AIConfig | None = None):
     """The real advisor from the settings, or ValueError with the reason (names only). Never a fallback to anything else.
     cfg: the [ai] settings to use in place of the file's (scripts/ai_connection_test.py asks one question while the file says "off")."""
     problem = settings.ai_problem()
     if problem:
         raise ValueError(problem)
+    if (cfg or settings.ai).provider == "claude_code":        # a Claude subscription: asked through the Claude Code program, never from here
+        from .claude_code_advisor import build as build_through_the_program
+
+        return build_through_the_program(settings, cfg)
     return RealAdvisor(cfg or settings.ai, **settings.ai_credentials())

@@ -44,7 +44,9 @@ execute = false                 # false = decisions are only recorded: no stop m
                                 #         past 24 hours. true (only with mode = "real") = Python ACTS on a decision that passed every
                                 #         check: it moves the stop (existing cancel-first replacement), closes that one trade (existing
                                 #         exit), or lets it stay past 24 hours under [hold]. The mock's decisions are never carried out.
-provider = "anthropic"
+provider = "anthropic"          # "anthropic"   = the bot asks the provider itself, with an API credential billed per question
+                                # "claude_code" = the bot starts the Claude Code program for each question, with a Claude subscription
+                                #                 token (V2_CLAUDE_CODE_OAUTH_TOKEN). V2_AI_PROVIDER in the environment wins over this line.
 base_url = ""                   # "" = the provider's own address. Or the https address of an approved gateway (not a secret;
                                 # V2_ANTHROPIC_BASE_URL wins over this)
 model = "claude-opus-5-6"

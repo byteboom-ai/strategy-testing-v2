@@ -22,6 +22,10 @@ services:
       # Left empty, it asks for nothing: anyone who has the address can read the balance and the trades (they can change nothing).
       V2_DASHBOARD_USER: ${V2_DASHBOARD_USER:-admin}
       V2_DASHBOARD_PASSWORD: ${V2_DASHBOARD_PASSWORD:-}
+      # The AI advisor through a Claude subscription. Both stay empty until the AI step: [ai] mode in config/v2.toml is "off".
+      # V2_AI_PROVIDER = claude_code, and the token that `claude setup-token` prints on a computer where you are logged in to Claude.
+      V2_AI_PROVIDER: ${V2_AI_PROVIDER:-}
+      V2_CLAUDE_CODE_OAUTH_TOKEN: ${V2_CLAUDE_CODE_OAUTH_TOKEN:-}
     volumes: ["state_v2:/app/state_v2"]      # the trade records. Deleting this volume deletes them.
     restart: unless-stopped
     stop_grace_period: 30s

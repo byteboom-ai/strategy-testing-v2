@@ -169,6 +169,14 @@ simple dashboard. No API key is needed and **no orders are placed** in this vers
     python scripts/run_live.py              # dashboard at http://127.0.0.1:8766
     python scripts/run_live.py --once       # one cycle, text summary, no server
 
+**Real Claude through a Claude subscription (built, off, not yet run against Claude).** A subscription can be used by a script only
+through the Claude Code program. With `V2_AI_PROVIDER=claude_code` (or `provider = "claude_code"` in `[ai]`) the bot starts that program
+for each question, with no tools, in an empty folder of its own, and hands it the token from `V2_CLAUDE_CODE_OAUTH_TOKEN` (made with
+`claude setup-token`). The bot's own code never sends that token anywhere, and the program never sees a Binance key. The answer passes
+the same checks as every other answer. A subscription is not billed per question; the cost the program reports at API prices is what
+counts against the daily budget. First step: `python scripts/ai_connection_test.py` (shows the plan), then `--send` for one question
+about an invented trade. Details: `docs/V2_DESIGN.md`, section 19.
+
 **On a server (Coolify).** Use `docker-compose.coolify.yml` (build pack "Docker Compose", location `/docker-compose.coolify.yml`, branch
 `v2-safety-and-prep`). The keys and the dashboard password are typed into Coolify's "Environment Variables" page, never into a file in
 this repository. With `V2_DASHBOARD_PASSWORD` set, every page and figure asks for a name (`V2_DASHBOARD_USER`, "admin" if not set) and that
