@@ -105,3 +105,17 @@ def test_with_real_demo_fills_the_results_text_keeps_its_demo_title(tmp_path):
     w = world6(tmp_path)
     txt = TestClient(create_app(w.m, run_loop=False)).get("/api/results.txt").text
     assert txt.splitlines()[0] == "STRATEGY RESULTS (Binance DEMO account, virtual funds)" and "Binance demo account" in txt.splitlines()[1]
+
+
+def test_the_tables_show_the_signal_strength_of_the_trade_itself_and_no_grade_built_on_the_backtest():
+    page = PAGE.read_text(encoding="utf-8")
+    assert "Confidence" not in page and "conf(" not in page and "grade_rule" not in page and "confidence.facts" not in page
+    assert page.count('["Signal at entry"]') == 2 and page.count("sig(t)]") == 2                       # open trades and closed trades
+    assert "t.at_entry.strength" in page and "Signal strength when it opened" in page and "not past results" in page
+
+
+def test_the_page_says_no_time_limit_where_the_demo_book_has_none():
+    page = PAGE.read_text(encoding="utf-8")
+    assert 'const limit = () => S.account.source === "demo" ? S.demo_max_hold : S.max_hold;' in page
+    for needle in ('"no time limit"', '"no limit"', 't.max_exit ? ["Time left", since(t.max_exit, true)] : null', "S.demo_max_hold == null ?"):
+        assert needle in page, needle

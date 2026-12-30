@@ -901,3 +901,13 @@ What the holding study (section 16, `results_hold_study/REPORT.md`, six months, 
 Most of A's extra loss is fees: a trade closed at 24 hours whose signal is still on is opened again on the next candle. Limits of that
 study: one period, every rule lost money in it, the longest trade under B stayed open 150 days, and nothing Claude does is in it.
 With no time limit, positions live longer, so the total exposure cap is reached more often and can refuse new entries.
+
+## 22. Dashboard, third look, and the "Confidence" column (30 December 2026)
+
+The owner asked for a different look and found "Confidence" confusing: it was a High/Medium/Low grade that mixed the signal strength
+with the backtest of the strategy. The page now has a side rail (sections, connections, AI status), serif headings, midnight navy with
+a brass accent, and one sentence under each section title that says what the section shows. The column is now **Signal at entry**: the
+strategy's own signal strength (0 to 100) at the moment that trade opened, as a bar and a number, and "n/a" for a strategy that has no
+strength (volatility targeting is always in the market). The backtest stays where it belongs, on the Strategies tab. The bot still
+sends the old grade in its data; the page no longer shows it. Where the demo book has no time limit the page says "no limit" instead
+of a countdown. Looked at in a browser with sample trades (dark, light, narrow); not yet seen with real trades.
