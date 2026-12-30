@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 import time
 from dataclasses import asdict, dataclass
 from decimal import Decimal
@@ -37,7 +36,7 @@ from .demo import DemoError
 from .instance import initialized
 from .safety import SafetyGuard, flatten_plan, reconcile  # noqa: F401
 from .tradedb import DB_FILE, TradeDB
-from .fsutil import replace_with_retry
+from .fsutil import replace_with_retry, set_aside
 from .venue import refuse_production
 
 log = logging.getLogger("live.executor")
@@ -190,6 +189,7 @@ class DemoExecutor:
         self.signal_prices = None                  # production prices, ONLY to compare with the demo price before an entry
         self._load()
         self.db = TradeDB(self.folder / DB_FILE, self.state_dir)  # permanent copy for reading and sharing; never read by the bot
+        self._check_journal()
         self.db.write(self.effective_trades(), self.journal.records, safety.events() if safety else ())
         self.journal.on_change = lambda r: self.db.write(orders=[r])
         if safety is not None:
@@ -209,10 +209,31 @@ class DemoExecutor:
         except FileNotFoundError:
             pass
         except Exception:  # noqa: BLE001  (never replace a damaged execution record silently)
-            os.replace(self.legs_path, self.legs_path.with_suffix(".damaged"))
-            log.error("execution legs file unreadable; moved to .damaged")
+            log.error("execution legs file unreadable; kept as %s", set_aside(self.legs_path).name)
             if self.safety:
                 self.safety.halt("execution state file unreadable (moved aside)", "system")
+
+    def _check_journal(self) -> None:
+        """The journal is what stops an order id from being used twice and what tells our orders from others'. If its file was unreadable, or it
+        does not know the entry order of a trade that is still in the legs file, the records are put back from the SQLite copy and the legs file,
+        and new entries are halted until a person has looked. Exits, stops and time limits go on."""
+        lost = [g["ids"]["E"] for g in self.legs.values() if self.journal.get(g["ids"]["E"]) is None]
+        if self.journal.damaged is None and not lost:
+            return
+        kinds, found = dict(E="entry", S="stop_loss", X="exit"), []
+        for g in [*self.legs.values(), *self.trades]:
+            own = g.get("ids") or dict(E=g.get("trade_id"))
+            cids = [own.get("E"), own.get("S"), *(g.get("old_ids") or []), *(g.get("restoring") or {}).values(),
+                    *(x["xid"] for x in g.get("exit_orders") or []), *(c.get("id") for c in g.get("closings") or [])]
+            unsure = "ids" in g and not g.get("qty")                         # its entry may or may not have filled: looked up like any unfinished order
+            found += [dict(time=g.get("entry_time"), client_id=c, kind=kinds.get(c[0], "exit"), strategy=g.get("name") or g.get("strategy"), sid=g.get("sid"),
+                           coin=g.get("coin"), position_key=g["key"], request=dict(symbol=g.get("symbol")),
+                           status="UNKNOWN" if unsure and c[0] == "E" else "FILLED" if c[0] == "E" else "RECOVERED", reason="put back after a damaged journal")
+                      for c in cids if c]
+        n = self.journal.restore([*found, *self.db.order_records()])         # (the full copy wins over the short record from the legs file)
+        kept = f"kept as {self.journal.damaged.name}" if self.journal.damaged else "it did not know " + ", ".join(lost[:3])
+        log.error("order journal damaged (%s); %d record(s) put back", kept, n)
+        self._halt(f"order journal damaged ({kept}); {n} order record(s) put back from the database and the trade records. Check them, then resume", "system")
 
     def _save(self) -> None:
         _write(self.legs_path, dict(legs=self.legs, trades=self.trades[-300:], funding=self.funding))      # one file: always consistent

@@ -13,13 +13,12 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 import pandas as pd
-from src.live.fsutil import replace_with_retry
+from src.live.fsutil import replace_with_retry, set_aside
 
 log = logging.getLogger("live.execution")
 
@@ -79,13 +78,16 @@ class Journal:
         self.records: list[dict] = []
         self.duplicates_refused = 0
         self.on_change = None                     # called with each new or changed record (after it is safely on disk)
+        self.damaged: Path | None = None          # where an unreadable journal was put. Whoever sends orders must act on it (executor.py)
+        self._ids: set[str] = set()
         if self.path.exists():
             try:
                 s = json.loads(self.path.read_text(encoding="utf-8"))
                 self.records, self.duplicates_refused = s.get("records", []), s.get("duplicates_refused", 0)
-            except Exception:  # noqa: BLE001
-                os.replace(self.path, self.path.with_suffix(".damaged"))
-        self._ids = {r["client_id"] for r in self.records}
+                self._ids = {r["client_id"] for r in self.records}
+            except Exception as e:  # noqa: BLE001
+                self.records, self.duplicates_refused, self.damaged = [], 0, set_aside(self.path)
+                log.error("order journal unreadable (%s); kept as %s", type(e).__name__, self.damaged.name)
 
     def add(self, rec: dict) -> bool:
         if rec["client_id"] in self._ids:
@@ -98,6 +100,15 @@ class Journal:
         if self.on_change:
             self.on_change(rec)
         return True
+
+    def restore(self, records) -> int:
+        """Put back records that are missing here (after a damaged or lost file). -> how many."""
+        new = [r for r in {r["client_id"]: r for r in records}.values() if r["client_id"] not in self._ids]
+        self.records = sorted(self.records + new, key=lambda r: str(r.get("time") or ""))
+        self._ids |= {r["client_id"] for r in new}
+        if new:
+            self.save()
+        return len(new)
 
     def get(self, client_id: str) -> dict | None:
         return next((r for r in self.records if r["client_id"] == client_id), None)

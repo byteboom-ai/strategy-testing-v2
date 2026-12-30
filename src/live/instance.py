@@ -19,6 +19,7 @@ from .safety import OUR_ID
 
 INSTANCE = "v2"
 MARKER_FILE = "V2_INSTANCE.json"
+BACKUP_FOLDER = "backups"                    # daily copies of the records (backup.py)
 RECORD_FILES = ("ARMED.json", "demo_exec/exec_legs.json", "demo_exec/exec_journal.json", "demo_exec/exec_book.json")
 TOL = 1e-9
 
@@ -98,9 +99,15 @@ def initialized(state_dir: Path) -> bool:
 # ====================================================================== whose is it?
 def _load(p: Path, default):
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        d = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(d, dict):
+            raise ValueError("not a record file")
+        return d
     except FileNotFoundError:
         return default
+    except Exception as e:  # noqa: BLE001
+        raise NotOurState(f"V2's own records could not be read: {p} ({type(e).__name__}). The file was left as it is; the daily copies are in "
+                          f"{BACKUP_FOLDER}/ of the state folder") from e
 
 
 def own_records(state_dir: Path) -> tuple[set, dict]:
@@ -184,6 +191,7 @@ class StartupCheck:
     def _decide(self, ex: dict | None) -> StartResult:
         m = claim_state_dir(self.state_dir)
         first = not m.get("first_start")
+        ids, qty = (set(), {}) if first else own_records(self.state_dir)          # damaged records stop the start, also when the account cannot be read
         if not ex or not ex.get("ok"):
             return StartResult("unreadable", first, "the demo account could not be read: " + str((ex or {}).get("error") or "no reading yet"))
         if first:
@@ -199,7 +207,6 @@ class StartupCheck:
         was, now = m["first_start"].get("account"), ex.get("account")
         if was and now and was != now:
             return StartResult("refused", False, "these API keys belong to a different demo account than the one V2 was started on", ["account changed"])
-        ids, qty = own_records(self.state_dir)
         bad = unattributed(ex, ids, qty)
         if bad:
             return StartResult("refused", False, "the demo account holds things V2 cannot match to its own records: " + "; ".join(bad[:12]), bad)

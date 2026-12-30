@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 from ..config import ExecConfig
-from .fsutil import replace_with_retry
+from .fsutil import replace_with_retry, set_aside
 from .signals import direction
 
 log = logging.getLogger("live.book")
@@ -86,8 +85,7 @@ class Book:
         try:
             s = json.loads(self.path.read_text(encoding="utf-8"))
         except Exception as e:  # noqa: BLE001  (a damaged state file must not be silently replaced)
-            bak = self.path.with_suffix(".damaged")
-            os.replace(self.path, bak)
+            bak = set_aside(self.path)
             log.error("state file unreadable (%s); moved to %s and starting empty", type(e).__name__, bak.name)
             return
         self.positions = s.get("positions", {})

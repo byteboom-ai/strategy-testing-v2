@@ -11,12 +11,10 @@ from pathlib import Path
 import pandas as pd
 
 from .fsutil import replace_with_retry
-from .instance import require_inside
+from .instance import BACKUP_FOLDER, require_inside
 from .tradedb import DB_FILE, TradeDB
 
 log = logging.getLogger("live.backup")
-
-BACKUP_FOLDER = "backups"
 
 
 def daily_backup(state_dir: Path, folder: Path, now) -> Path | None:

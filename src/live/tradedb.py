@@ -1,7 +1,8 @@
 """SQLite copy of everything the demo executor records: closed trades, orders and safety events (state_v2/demo_exec/trades.db).
 
 The JSON files stay the bot's working memory (restart recovery reads them). This database is a second, permanent copy for reading,
-sharing and SQL: nothing is trimmed from it, and the bot never reads it to decide anything. A database problem is logged and
+sharing and SQL: nothing is trimmed from it, and the bot never reads it to decide anything (its order records are read once, to put back a
+damaged journal, and trading is then halted). A database problem is logged and
 ignored, so it can never stop trading. At every start the JSON records are copied in again, which fills any gap.
 
 Version 2 has its own database. Every file it writes carries Version 2's mark in the SQLite header, and a file is refused, unread and
@@ -132,6 +133,17 @@ class TradeDB:
                 log.error("trade database not updated (%s)", text)
             self.problem = text
             return False
+
+    def order_records(self) -> list[dict]:
+        """Every order record as the journal had it. Used only to put back a damaged journal. Unreadable = none (never raises)."""
+        try:
+            if self.check() == "new":
+                return []
+            with _read_only(self.path) as c:
+                return [json.loads(r[0]) for r in c.execute("SELECT raw_json FROM orders ORDER BY time")]
+        except Exception as e:  # noqa: BLE001
+            log.error("the order copies could not be read (%s: %s)", type(e).__name__, e)
+            return []
 
     def counts(self) -> dict:
         self.check()
