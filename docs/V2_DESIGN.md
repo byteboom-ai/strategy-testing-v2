@@ -969,3 +969,7 @@ seven coins means 29 USDT a trade, under the smallest BTC order: that part was s
 
 **Not checked:** a short trade of these strategies on the real demo exchange (only the fake exchange and Pairs trading's own demo
 history), and the short rules in a rising market.
+
+**Later the same day: the look of section 22 was taken back.** The owner preferred the look before it (top bar, teal and violet), so the
+page has that look again. What section 22 changed in content stays: the **Signal at entry** column instead of "Confidence", and "no
+limit" where the demo book has no time limit.

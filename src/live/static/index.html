@@ -5,70 +5,57 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>V2 - Strategy Lab - Trading desk</title>
 <style>
-  /* Version 2's look: midnight navy with a brass accent, a side rail for navigation and connections, serif headings. Version 1 is charcoal with a blue accent and top tabs. */
-  :root { color-scheme:light; --bg:#f2f3f7; --card:#ffffff; --raise:#eef0f5; --ink:#141b2d; --mute:#5a657d; --line:#d9dde7; --up:#0a7a4b; --down:#c2382e; --warn:#a05a00; --accent:#8a6410;
-    --upbg:#def3e8; --downbg:#fbe5e2; --warnbg:#fdeed6; --accbg:#f6edd6; --onaccent:#ffffff;
-    --sbg:#141b2d; --sink:#eef1f8; --smute:#98a3bd; --sline:#28324c; --shover:#1e2740; --sacc:#d9b25c;
-    --head:"Cambria","Georgia","Times New Roman",serif; --fig:"Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif; }
-  :root[data-theme="dark"] { color-scheme:dark; --bg:#0d1220; --card:#141a2b; --raise:#1c2438; --ink:#e9ecf4; --mute:#8f9ab3; --line:#273049; --up:#3fcf8e; --down:#ff7a6e; --warn:#ff9f43; --accent:#d9b25c;
-    --upbg:#12372a; --downbg:#43201f; --warnbg:#3d2a12; --accbg:#2c2717; --onaccent:#141a2b; --sbg:#090d18; --sline:#1c2438; --shover:#141a2b; }
+  /* Version 2's own look: petrol blue with an iris accent, and DIN-style figures. Version 1 is charcoal with a blue accent. */
+  :root { color-scheme:light; --bg:#e9f0f1; --card:#ffffff; --raise:#eff5f6; --ink:#0f252d; --mute:#536e77; --line:#cfdcdf; --up:#0b7a48; --down:#bf3a30; --warn:#8a5a00; --accent:#5546c9;
+    --upbg:#dff3e8; --downbg:#fbe6e3; --warnbg:#fcf0d2; --accbg:#e9e6fb; --onaccent:#ffffff;
+    --fig:"Bahnschrift","DIN Alternate","Roboto Condensed","Segoe UI",sans-serif; }
+  :root[data-theme="dark"] { color-scheme:dark; --bg:#0b1a21; --card:#11252f; --raise:#19333f; --ink:#e4eef1; --mute:#8ba5ae; --line:#23414e; --up:#4fd08a; --down:#ff8577; --warn:#f2b843; --accent:#a99dff;
+    --upbg:#12382b; --downbg:#44211f; --warnbg:#3b2e12; --accbg:#27295a; --onaccent:#0b1a21; }
   * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 "Segoe UI Variable Text","Segoe UI",-apple-system,Roboto,Helvetica,Arial,sans-serif; }
   ::selection { background:var(--accbg); }
   button, select { font:inherit; color:inherit; }
   button { cursor:pointer; }
   :focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
-  aside :focus-visible { outline-color:var(--sacc); }
   a { color:var(--accent); }
-  .shell { display:grid; grid-template-columns:252px minmax(0,1fr); min-height:100vh; }
-  aside { background:var(--sbg); color:var(--sink); position:sticky; top:0; height:100vh; overflow-y:auto; display:flex; flex-direction:column; gap:22px; padding:22px 14px 18px; }
-  h1 { font:600 19px/1.15 var(--head); margin:0 0 0 6px; display:flex; align-items:center; gap:11px; }
-  h1 small { display:block; font:400 12px/1.3 "Segoe UI",system-ui,sans-serif; color:var(--smute); margin-top:3px; }
-  .mark { font:700 14px/1 var(--fig); color:#141b2d; background:var(--sacc); width:34px; height:34px; border-radius:8px; display:grid; place-items:center; flex:none; }
-  .mode { font-size:12.5px; padding:6px 10px; margin:0 6px; border-radius:6px; border:1px solid var(--sline); }
-  .mode.warn { border-color:#ff9f43; color:#ffc078; }
-  nav { display:flex; flex-direction:column; gap:2px; }
-  nav button { display:flex; justify-content:space-between; align-items:center; gap:8px; background:none; border:0; border-left:3px solid transparent; border-radius:0 6px 6px 0; padding:9px 12px; color:var(--smute); text-align:left; }
-  nav button:hover { background:var(--shover); color:var(--sink); }
-  nav button[aria-selected="true"] { background:var(--shover); color:var(--sink); border-left-color:var(--sacc); font-weight:600; }
-  .cnt { font-size:12px; font-variant-numeric:tabular-nums; padding:0 7px; border-radius:999px; background:var(--sline); color:var(--sink); font-weight:400; }
-  .slab { font-size:12px; color:var(--smute); margin:0 0 8px 12px; }
-  .conns { display:flex; flex-direction:column; gap:7px; padding:0 12px; font-size:12.5px; }
-  .conn { display:flex; align-items:center; min-width:0; } .conn .nm { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .conn .st { margin-left:auto; padding-left:8px; color:var(--smute); white-space:nowrap; }
-  .foot { margin-top:auto; display:flex; justify-content:space-between; align-items:center; gap:8px; padding:0 12px; font-size:12.5px; color:var(--smute); }
-  .plain { background:none; border:1px solid var(--sline); color:var(--sink); border-radius:6px; padding:4px 10px; font-size:12.5px; }
-  .plain:hover { background:var(--shover); }
-  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:8px; background:var(--mute); flex:none; }
+  .wrap { max-width:1560px; margin:0 auto; padding:0 20px 40px; }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); border-top:3px solid var(--accent); border-bottom:1px solid var(--line); }
+  .bar { max-width:1560px; margin:0 auto; padding:10px 20px 0; display:flex; flex-wrap:wrap; align-items:center; gap:6px 18px; }
+  h1 { font:600 19px/1.2 var(--fig); margin:0; display:flex; align-items:center; } h2 { font:600 16px/1.3 var(--fig); margin:0; } h3 { font-size:13px; margin:0 0 8px; }
+  .mark { background:var(--accent); color:var(--onaccent); font-weight:700; font-size:15px; padding:2px 8px 1px; border-radius:3px; margin-right:10px; }
+  .status { display:flex; flex-wrap:wrap; gap:4px 16px; color:var(--mute); font-size:13px; margin-left:auto; align-items:center; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; background:var(--mute); }
   .dot.ok { background:var(--up); } .dot.mid { background:var(--warn); } .dot.bad { background:var(--down); }
-  aside .dot { background:var(--smute); } aside .dot.ok { background:#3fcf8e; } aside .dot.mid { background:#ff9f43; } aside .dot.bad { background:#ff7a6e; }
-  .wrap { padding:22px 28px 48px; max-width:1480px; width:100%; }
-  .intro { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 18px; }
-  .intro h2 { font:600 25px/1.2 var(--head); } .intro p { margin:0; color:var(--mute); max-width:78ch; }
-  h2 { font:600 17px/1.3 var(--head); margin:0; } h3 { font-size:13.5px; margin:0 0 8px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; margin-top:16px; min-width:0; }
+  nav { display:flex; gap:6px; width:100%; overflow-x:auto; padding:6px 0 10px; }
+  nav button { background:none; border:0; border-radius:999px; padding:5px 14px; color:var(--mute); white-space:nowrap; }
+  nav button:hover { background:var(--raise); color:var(--ink); }
+  nav button[aria-selected="true"] { background:var(--accent); color:var(--onaccent); font-weight:600; }
+  .plain { background:var(--card); border:1px solid var(--line); border-radius:999px; padding:3px 12px; font-size:13px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:4px; padding:16px; margin-top:16px; min-width:0; }
   .head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:4px 16px; margin-bottom:12px; }
-  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(148px,1fr)); gap:12px; margin-top:16px; }
-  .kpi { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:13px 16px; } .kpi b { display:block; font:600 22px/1.25 var(--fig); font-variant-numeric:tabular-nums; margin:3px 0 1px; }
-  .kpi:first-child { border-top:3px solid var(--accent); padding-top:11px; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:1px; background:var(--card); border:1px solid var(--line); border-radius:4px; overflow:hidden; margin-top:16px; }
+  .kpi { box-shadow:0 0 0 1px var(--line); padding:12px 16px; } .kpi b { display:block; font:600 24px/1.2 var(--fig); margin:2px 0 1px; }
   .lab, .small { color:var(--mute); font-size:12.5px; }
   .up { color:var(--up); } .down { color:var(--down); } .warn { color:var(--warn); } .mute { color:var(--mute); }
   .split { display:grid; grid-template-columns:minmax(0,1.05fr) minmax(0,1fr); gap:16px; align-items:start; }
   .two { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
   .scroll { overflow-x:auto; }
   table { width:100%; border-collapse:collapse; }
-  th { text-align:left; font-size:12.5px; color:var(--mute); font-weight:600; padding:7px 8px; border-bottom:2px solid var(--line); white-space:nowrap; }
-  td { padding:10px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { text-align:left; font-size:12.5px; color:var(--mute); font-weight:500; padding:6px 8px; background:var(--raise); white-space:nowrap; }
+  th:first-child { border-radius:3px 0 0 3px; } th:last-child { border-radius:0 3px 3px 0; }
+  td { padding:9px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   tbody tr:last-child td { border-bottom:0; }
-  .num { text-align:right; font-family:var(--fig); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .num { text-align:right; font-family:var(--fig); font-size:14.5px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  th.num { font-family:inherit; font-size:12.5px; }
   tr.pick { cursor:pointer; } tr.pick:hover td { background:var(--raise); } tr.sel td { background:var(--accbg); }
   tr.sel td:first-child { box-shadow:inset 3px 0 0 var(--accent); }
   tr.sel:hover td { background:var(--accbg); }
   td .small { display:block; } .nw { white-space:nowrap; }
-  .tag { display:inline-block; padding:1px 8px; border-radius:4px; font-size:12.5px; font-weight:600; background:var(--raise); white-space:nowrap; }
+  .tag { display:inline-block; padding:1px 10px; border-radius:999px; font-size:12.5px; font-weight:600; background:var(--raise); white-space:nowrap; }
   .tag.up { background:var(--upbg); } .tag.down { background:var(--downbg); } .tag.warn { background:var(--warnbg); }
-  .banner { border-radius:8px; border-left:3px solid var(--warn); padding:9px 14px; margin-bottom:12px; background:var(--warnbg); } .banner.err { background:var(--downbg); border-left-color:var(--down); }
-  .dhead { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; } .dhead .big { font:600 27px/1.15 var(--fig); font-variant-numeric:tabular-nums; text-align:right; }
-  .dhead .coin { font:600 22px/1.2 var(--head); }
+  .banner { border-radius:4px; border-left:3px solid var(--warn); padding:9px 14px; margin-top:12px; background:var(--warnbg); } .banner.err { background:var(--downbg); border-left-color:var(--down); }
+  .dhead { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; } .dhead .big { font:600 28px/1.15 var(--fig); text-align:right; }
+  .dhead .coin { font:600 21px/1.2 var(--fig); }
   section.part { border-top:1px solid var(--line); margin-top:16px; padding-top:14px; }
   .part p { margin:0 0 10px; max-width:75ch; }
   .facts { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:10px 16px; margin:0; } .facts dt { color:var(--mute); font-size:12.5px; } .facts dd { margin:0; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
@@ -77,8 +64,6 @@
   .rail em { position:absolute; top:-3px; width:14px; height:14px; margin-left:-7px; border-radius:50%; background:var(--ink); border:2px solid var(--card); }
   .rail span { position:absolute; font-size:12px; color:var(--mute); white-space:nowrap; } .rail .t { top:-22px; } .rail .b { top:14px; }
   .meter { height:6px; background:var(--raise); border-radius:3px; overflow:hidden; margin:4px 0 10px; } .meter i { display:block; height:100%; background:var(--accent); }
-  .sig { display:flex; align-items:center; gap:7px; min-width:78px; } .sig .meter { flex:1; margin:0; } .sig b { font:600 13.5px/1 var(--fig); font-variant-numeric:tabular-nums; min-width:24px; text-align:right; }
-  .sigbig b { font:600 24px/1.2 var(--fig); font-variant-numeric:tabular-nums; }
   .chart { position:relative; } .chart svg { display:block; width:100%; } .chart text { fill:var(--mute); font-size:11.5px; }
   .tip { position:absolute; pointer-events:none; background:var(--raise); border:1px solid var(--line); border-radius:6px; padding:5px 9px; font-size:12.5px; white-space:nowrap; z-index:2; }
   .hbar { display:grid; grid-template-columns:minmax(90px,170px) 1fr 74px; gap:10px; align-items:center; padding:5px 0; } .hbar .tr { position:relative; height:14px; } .hbar .tr i { position:absolute; height:14px; border-radius:3px; } .hbar .tr u { position:absolute; top:-3px; height:20px; width:1px; background:var(--mute); }
@@ -86,30 +71,23 @@
   .strat { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.3fr); gap:24px; }
   .strat dl { margin:0; } .strat dt { color:var(--mute); font-size:12.5px; margin-top:8px; } .strat dd { margin:0; }
   .empty { color:var(--mute); padding:18px 8px; }
-  @media (max-width:1100px) {
-    .shell { grid-template-columns:minmax(0,1fr); } aside { position:static; height:auto; gap:14px; padding:16px 14px; }
-    nav { flex-direction:row; overflow-x:auto; } nav button { border-left:0; border-bottom:3px solid transparent; border-radius:6px 6px 0 0; white-space:nowrap; } nav button[aria-selected="true"] { border-bottom-color:var(--sacc); }
-    .conns { flex-direction:row; flex-wrap:wrap; gap:6px 20px; } .conn .st { margin-left:0; } .foot { margin-top:0; }
-    .split, .two, .strat { grid-template-columns:minmax(0,1fr); }
-  }
-  @media (max-width:640px) { .wrap { padding:14px 12px 36px; } .card { padding:13px; } }
+  @media (max-width:1100px) { .split, .two, .strat { grid-template-columns:minmax(0,1fr); } }
+  @media (max-width:640px) { .wrap, .bar { padding-left:12px; padding-right:12px; } .status { margin-left:0; } .card { padding:12px; } }
+  .sig { display:flex; align-items:center; gap:7px; min-width:78px; } .sig .meter { flex:1; margin:0; } .sig b { font-weight:600; font-size:13.5px; font-variant-numeric:tabular-nums; min-width:24px; text-align:right; }
+  .sigbig b { font-weight:600; font-size:24px; font-variant-numeric:tabular-nums; }
 </style>
 </head>
 <body>
-<div class="shell">
-<aside>
-  <h1><span class="mark">V2</span><span>Strategy Lab<small>Trading desk</small></span></h1>
-  <div class="mode" id="mode">Loading</div>
-  <nav role="tablist" id="nav" aria-label="Sections"></nav>
-  <div><div class="slab">Connections</div><div class="conns" id="status"></div></div>
-  <div class="foot"><span>Updated <span id="age">not yet</span></span><button class="plain" id="theme">Light</button></div>
-</aside>
+<header><div class="bar">
+  <h1><span class="mark">V2</span>Strategy Lab</h1><span class="tag" id="mode">Loading</span>
+  <div class="status" id="status"></div>
+  <button class="plain" id="theme">Light</button>
+  <nav role="tablist" id="nav"></nav>
+</div></header>
 <div class="wrap">
   <div id="banner"></div>
-  <div class="intro" id="intro"></div>
   <div class="kpis" id="kpis"></div>
   <main id="main"><div class="card empty">Loading the first update...</div></main>
-</div>
 </div>
 
 <script>
@@ -198,7 +176,7 @@ async function drawTrade(box, t) {
     if (!box.isConnected) return;
     if (pts.length < 2) { box.replaceChildren(h("div", "empty", "No candles in memory for this period.")); return; }
     const lines = [{y:t.entry_price, label:"Entry " + price(t.entry_price), color:"var(--mute)"}];
-    if (t.sl) lines.push({y:t.sl, label:"SL " + price(t.sl), color:"var(--down)"});
+    if (t.sl) lines.push({y:t.sl, label:"SL " + price(t.sl), color:"#e5564e"});
     const marks = [{x:from, label:"Opened"}]; if (t.exit_time) marks.push({x:to, label:t.late ? "Found closed" : "Closed", row:1});
     box.replaceChildren(lineChart(pts, {width:box.clientWidth, height:240, lines, marks, fmt:price, label:t.coin + " price with entry and stop-loss"}), h("div", "small", t.coin + " closing prices (production market), " + tf + " candles" + (t.exit_time ? "" : ", last point is the price now where this trade is held")));
   } catch (e) { if (box.isConnected) box.replaceChildren(h("div", "empty", "Price chart not available right now.")); }
@@ -237,7 +215,7 @@ function rail(t) {
   if (t.sl == null || t.price == null || t.sl === t.entry_price) return null;
   const up = t.side === "long", far = 2 * t.entry_price - t.sl, end = up ? Math.max(far, t.price) : Math.min(far, t.price);      // there is no target: the bar grows with the profit
   const P = v => Math.min(100, Math.max(0, 100 * (v - t.sl) / (end - t.sl))), e = P(t.entry_price), n = P(t.price), win = (t.pnl || 0) >= 0;
-  return h("div", {class:"rail", role:"img", "aria-label":"Price now compared with the entry and the stop-loss"}, h("i", {style:`left:${Math.min(e, n)}%;width:${Math.abs(n - e)}%;background:${win ? "var(--up)" : "var(--down)"}`}), h("u", {style:`left:${e}%`}), h("em", {style:`left:${n}%`}),
+  return h("div", {class:"rail", role:"img", "aria-label":"Price now compared with the entry and the stop-loss"}, h("i", {style:`left:${Math.min(e, n)}%;width:${Math.abs(n - e)}%;background:${win ? "#2fb672" : "#e5564e"}`}), h("u", {style:`left:${e}%`}), h("em", {style:`left:${n}%`}),
     h("span", {class:"b", style:"left:0"}, "Stop " + price(t.sl)), h("span", {class:"t", style:`left:${e}%;transform:translateX(-50%)`}, "Entry " + price(t.entry_price)));
 }
 function detail(t, open) {
@@ -289,7 +267,7 @@ function historyTab() {
   const pts = []; for (const t of asc) { const x = new Date(t.exit_time).getTime(); c += t.net; if (pts.length && x - pts[pts.length - 1].x < 60000) pts.pop(); pts.push({x, y:c, tip:when(t.exit_time) + "   " + money(c, true)}); }   // trades closed in the same minute are one step
   if (pts.length) { pts.unshift({x:Math.min(...asc.map(t => new Date(t.entry_time).getTime())), y:0, tip:"Start   $0.00"}); requestAnimationFrame(() => eq.isConnected && eq.replaceChildren(lineChart(pts, {width:eq.clientWidth, height:200, step:true, zero:true, fmt:v => money(v), label:"Cumulative net P&L of closed trades"}))); } else eq.append(h("div", "empty", "No closed trades yet."));
   const g2 = {}; known.forEach(t => g2[t.strategy] = (g2[t.strategy] || 0) + t.net); const mx = Math.max(1e-9, ...Object.values(g2).map(Math.abs)), neg = Object.values(g2).some(v => v < 0), z = neg ? 50 : 0, k = neg ? 50 : 100;
-  const bars = Object.entries(g2).sort((a, b) => b[1] - a[1]).map(([n, v]) => h("div", "hbar", h("div", null, short(n)), h("div", "tr", h("i", {style:`left:${v < 0 ? z - k * -v / mx : z}%;width:${k * Math.abs(v) / mx}%;background:${v < 0 ? "var(--down)" : "var(--up)"}`}), h("u", {style:`left:${z}%`})), h("div", "num", money(v, true))));
+  const bars = Object.entries(g2).sort((a, b) => b[1] - a[1]).map(([n, v]) => h("div", "hbar", h("div", null, short(n)), h("div", "tr", h("i", {style:`left:${v < 0 ? z - k * -v / mx : z}%;width:${k * Math.abs(v) / mx}%;background:${v < 0 ? "#e5564e" : "#2fb672"}`}), h("u", {style:`left:${z}%`})), h("div", "num", money(v, true))));
   const list = card("Closed trades", "Newest first. Select one to see why it opened and why it closed. Manual test trades are left out.", table([["Closed"], ["Coin"], ["Strategy"], ["Net P&L", "num"], ["Entry / exit", "num"], ["Held", "num"], ["Closed by"], ["Signal at entry"]], T.map(t => h("tr", pick("history", t.id), cells([
     [when(t.exit_time), "nw"], [h("div", null, h("b", null, t.coin), h("span", "small", t.side === "long" ? "Long" : "Short"))], short(t.strategy), [h("div", null, h("b", cls(t.net), money(t.net, true)), h("span", "small", pct(t.net_pct))), "num"], [h("div", null, price(t.entry_price), h("span", "small", price(t.exit_price))), "num"], [(t.late ? "\u2264 " : "") + dur(t.held_hours), "num"], why(t.reason), sig(t)]))), "No trades match these filters."));
   return h("div", null, filt, stats, h("div", "two", card("Cumulative net P&L", "Closed trades only", eq), card("Net P&L by strategy", null, bars.length ? bars : h("div", "empty", "No closed trades yet."))), h("div", "split", list, h("div", "detail", cur ? detail(cur, false) : null)));
@@ -335,9 +313,8 @@ const dotOf = s => s === "connected" ? "ok" : /delayed|partial|not_checked/.test
 const kpi = ([l, v, n, c]) => h("div", "kpi", h("span", "lab", l), h("b", c || "", v), h("span", "small", n || ""));
 function frame() {
   const a = S.account, demo = a.source === "demo", t = S.results.totals, T = S.desk.open;
-  $("mode").textContent = demo ? "Binance Demo, virtual funds" : S.execution.mode === "dryrun" ? "Dry run, no orders sent" : "Simulation, no orders sent"; $("mode").className = "mode" + (demo ? "" : " warn");
-  $("status").replaceChildren(...S.connections.map(c => h("div", {class:"conn", title:c.detail}, h("span", "dot " + dotOf(c.status)), h("span", "nm", c.name.replace("Binance ", "").replace(" (for demo trades)", "").replace(/^./, x => x.toUpperCase())), c.status === "connected" ? null : h("span", "st", LAB[c.status] || c.status))),
-    h("div", {class:"conn", title:S.ai ? S.ai.text : ""}, h("span", "dot " + (S.ai && AI[S.ai.status] ? AI[S.ai.status][1] : "")), h("span", "nm", "AI: " + (S.ai ? (AI[S.ai.status] || [S.ai.status])[0] : "no status"))));
+  $("mode").textContent = demo ? "Binance Demo, virtual funds" : S.execution.mode === "dryrun" ? "Dry run, no orders sent" : "Simulation, no orders sent"; $("mode").className = "tag" + (demo ? "" : " warn");
+  $("status").replaceChildren(...S.connections.map(c => h("span", {title:c.detail}, h("span", "dot " + dotOf(c.status)), c.name.replace("Binance ", "").replace(/^./, x => x.toUpperCase()) + (c.status === "connected" ? "" : ": " + (LAB[c.status] || c.status)))), h("span", {title:S.ai ? S.ai.text : ""}, h("span", "dot " + (S.ai && AI[S.ai.status] ? AI[S.ai.status][1] : "")), "AI: " + (S.ai ? (AI[S.ai.status] || [S.ai.status])[0] : "no status")), h("span", null, "Updated ", h("span", {id:"age"}, "just now")));
   const b = []; if (S.error) b.push(h("div", "banner err", "Problem: " + S.error)); if (S.desk.error) b.push(h("div", "banner err", "Trade details could not be built (" + S.desk.error + "). Trading is not affected; see bot.log."));
   const sf = S.safety; if (sf) { Object.keys(sf.alerts || {}).forEach(k => b.push(h("div", "banner err", "Critical: " + (sf.alerts[k].text || k)))); if (sf.halted) b.push(h("div", "banner err", "Trading is halted, no new entries. " + (sf.halted.reason || "") + " To resume: python scripts/emergency_stop.py resume --yes"));
     if (sf.reconcile && !sf.reconcile.ok) sf.reconcile.findings.filter(f => f.severity !== "info").forEach(f => b.push(h("div", "banner", "Recovery check: " + f.text))); }
@@ -346,15 +323,7 @@ function frame() {
   $("kpis").replaceChildren(...[["Account value", money(a.balance), "started at " + money(a.start_balance)], ["Total P&L", money(a.pnl_total, true), a.pnl_total == null || !a.start_balance ? "" : pct(100 * a.pnl_total / a.start_balance), cls(a.pnl_total)], ["Closed trades P&L", money(a.pnl_realized, true), demo ? "after fees and funding, with test trades" : "after fees", cls(a.pnl_realized)], ["Open trades P&L", money(a.pnl_unrealized, true), T.length + " open now", cls(a.pnl_unrealized)],
     demo && other != null && Math.abs(other) >= .01 ? ["Other", money(other, true), "fees and funding of open trades, and the rest", cls(other)] : null, ["Win rate", t.trades ? nf(100 * t.wins / t.trades, 0) + "%" : "n/a", t.wins + " of " + t.trades + " closed"], ["Money in trades", money(val), a.balance ? nf(100 * val / a.balance, 1) + "% of the account" : ""], ["Loss if every stop is hit", money(-risk), "before fees and slippage"]].filter(Boolean).map(kpi));
 }
-const INTRO = {open:"Trades the bot holds right now. Select a row to see why it was opened, how it is going and what will close it.",
-  history:"Every trade that has closed, with its result after fees and funding. Select a row for the full story of that trade.",
-  strategies:"What each strategy looks for, what its readings say on the last closed candle, and how its live results compare with the backtest.",
-  system:"Whether every connection and safety check is healthy, what the AI advisor is doing, and the orders sent to Binance."};
-function nav() {
-  const count = k => !S ? null : k === "open" ? S.desk.open.length : k === "history" ? S.desk.history_count : null;
-  $("nav").replaceChildren(...TABS.map(([k, l]) => h("button", {role:"tab", "aria-selected":String(tab === k), onclick:() => { tab = k; history.replaceState(null, "", "#" + k); nav(); draw(); }}, h("span", null, l), count(k) == null ? null : h("span", "cnt", count(k)))));
-  $("intro").replaceChildren(h("h2", null, TABS.find(t => t[0] === tab)[1]), h("p", null, INTRO[tab]));
-}
+function nav() { $("nav").replaceChildren(...TABS.map(([k, l]) => h("button", {role:"tab", "aria-selected":String(tab === k), onclick:() => { tab = k; history.replaceState(null, "", "#" + k); nav(); draw(); }}, l + (S && k === "open" ? " (" + S.desk.open.length + ")" : S && k === "history" ? " (" + S.desk.history_count + ")" : "")))); }
 function draw() {
   if (!S) return;
   const open = [...document.querySelectorAll("main details")].map(d => d.open), y = scrollY, key = tab + (sel[tab] || ""), same = draw.key === key, hgt = $("main").offsetHeight;
