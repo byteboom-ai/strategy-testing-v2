@@ -298,6 +298,10 @@ Binance's limits. `arm_execution.py arm` runs the same check and refuses a coin 
 before every new trade and blocks the trade when one differs or cannot be read; exits and stop-losses are never held up by this. Version 2 has no code that
 can change a margin type. Binance's separate size rules for market orders (`MARKET_LOT_SIZE`) are read too, and an entry whose stop-loss would sit closer than
 two price steps is blocked before anything is sent. The eight newer coins are traded by one strategy only, Top-3 coins, with a third of its capital per coin.
+**Pairs trading opens both sides or none.** Before either side is sent, every check is made for both, and the total limit and the margin are checked
+for the two together. One side that cannot be opened blocks both. If Binance itself refuses the second order after the first has filled, the open side
+is not closed by the program: new trades are halted and the trade carries a critical alert. Within one signal, exits now come before entries, so a
+strategy that changes coins frees its room under the total limit first. See `tests/test_s7_pairs_together.py`.
 `tests/test_s3_ten_coins.py` runs a long and a short trade on each of the ten coins with their real Binance rules: quantity, smallest order, stop price,
 moving the stop, signal exit, a fired stop, a refused stop, and close-all. All of that on the fake exchange: no real order has been sent for the eight newer coins. Arming sends nothing either, and with
 `V2_EXECUTION_MODE=off` no order can be sent.

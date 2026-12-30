@@ -134,10 +134,11 @@ class Book:
     def _notify(self, hook: str, *args):
         """Tell the broker about a decision the book already made. A broker problem must never alter the book.
         Returns the broker's answer (an entry hook may answer False = 'not opened'); None when there is no answer."""
-        if self.broker is None:
+        fn = None if self.broker is None else getattr(self.broker, hook, None)
+        if fn is None:                                       # no broker, or one that has nothing to say about this
             return None
         try:
-            return getattr(self.broker, hook)(*args)
+            return fn(*args)
         except Exception:  # noqa: BLE001
             log.exception("broker %s failed", hook)
             return None
@@ -209,9 +210,14 @@ class Book:
             self.started_at = _iso(now)
         changed, seen = False, set()
         for sg in signals:
+            wanted = []
             for coin, w in sg.weights.items():
                 seen.add(f"{sg.sid}:{coin}")
-                changed |= self._step_leg(now, sg, coin, w, prices.get(coin), candles_1h.get(coin), prices_ok)
+                did, p = self._step_leg(now, sg, coin, w, prices.get(coin), candles_1h.get(coin), prices_ok)
+                changed |= did
+                if p is not None:
+                    wanted.append(p)
+            changed |= self._enter(sg, wanted, now)          # the exits of this signal come first, then its entries
         for key in [k for k in self.positions if k not in seen]:            # no signal at all for this trade: its stop-loss and the 24h limit still count
             pos = self.positions[key]
             reason, px = self._exit_reason(pos, now, False, prices.get(pos["coin"]), candles_1h.get(pos["coin"]), prices_ok)
@@ -221,7 +227,37 @@ class Book:
         if changed:
             self.save()
 
-    def _step_leg(self, now, sg: Signal, coin: str, w: float, price, c1h, prices_ok: bool) -> bool:
+    def _enter(self, sg: Signal, wanted: list, now) -> bool:
+        """Open the entries one signal asks for in this step. A signal that is long one coin and short another at the same moment is a
+        hedge (Pairs trading): one side without the other is a different, one-directional trade. So when both sides are to be opened in
+        the same step, the broker is first asked whether ALL of them can be opened. If one cannot, none is opened, and the same entries
+        are not asked for again in this hour. A broker without an opinion (the paper book, the dry run) changes nothing."""
+        if not wanted:
+            return False
+        together = len(wanted) > 1 and not sg.carry and any(p["dir"] > 0 for p in wanted) and any(p["dir"] < 0 for p in wanted)
+        if together and self._notify("can_open_together", wanted, now) is False:
+            for p in wanted:
+                self._remember(p["entry_key"])
+                self.event("entry_dropped", f"{sg.name} {p['coin']}: not opened. Both sides of the pair open together or not at all, and one cannot be opened", now)
+            return True
+        opened, failed = [], []
+        for p in wanted:
+            self.positions[p["key"]] = p
+            self._remember(p["entry_key"])
+            self.event("entry", f"{sg.name} {p['coin']} {p['side']} opened at {p['entry_price']:g} (${p['notional']:,.0f})", now)
+            if self._notify("on_open", p, now) is False:     # the broker could not open it for real: forget the position, keep the key
+                self.positions.pop(p["key"], None)
+                self.event("entry_dropped", f"{sg.name} {p['coin']}: entry was not executed", now)
+                failed.append(p)
+            else:
+                opened.append(p)
+        if together and opened and failed:                   # every check had passed, and then the exchange did not take one side
+            self.event("pair_one_sided", f"{sg.name}: {', '.join(p['coin'] for p in opened)} opened, {', '.join(p['coin'] for p in failed)} not", now)
+            self._notify("on_one_sided", opened, failed, now)
+        return True
+
+    def _step_leg(self, now, sg: Signal, coin: str, w: float, price, c1h, prices_ok: bool) -> tuple[bool, dict | None]:
+        """-> (did something change, the entry this coin asks for or None). The entry is opened by _enter, not here."""
         key = f"{sg.sid}:{coin}"
         d = int(np.sign(w)) if abs(w) > 1e-9 else 0
         pos = self.positions.get(key)
@@ -235,36 +271,29 @@ class Book:
                 changed = True
                 pos = None
         if pos is not None or d == 0 or not sg.fresh or sg.error or not prices_ok or price is None:
-            return changed
+            return changed, None
         slot = _iso(now.floor("1h"))
         if not exited_by_signal and self.last_exit_slot.get(key) == slot:
-            return changed                                   # re-entry only from the next hour on
+            return changed, None                             # re-entry only from the next hour on
         if not self.enter_existing and self.started_at \
                 and sg.signal_time + pd.Timedelta(hours=_tf_hours(sg.timeframe)) < _ts(self.started_at):
-            return changed                                   # only signals that appeared after the app started may open trades
+            return changed, None                             # only signals that appeared after the app started may open trades
         ek = f"{sg.sid}:{coin}:{d}:{slot}"
         if ek in self._processed_set:
-            return changed                                   # this exact entry was already taken (poll/restart safe)
+            return changed, None                             # this exact entry was already taken (poll/restart safe)
         a = sg.atr.get(coin)
         if not sg.carry:
             if a is None or not np.isfinite(a) or a <= 0:
-                return changed
+                return changed, None
             sl_d = self.cfg.sl_atr * a
         gross = sum(abs(x) for x in sg.weights.values())
         scale = min(1.0, self.cfg.max_gross / gross) if gross > 0 else 1.0
         notional = self.capital * abs(w) * scale * self.cfg.leverage
         if notional <= 0:
-            return changed
-        p = dict(key=key, sid=sg.sid, name=sg.name, coin=coin, dir=d, side="carry" if sg.carry else ("long" if d > 0 else "short"),
-                 entry_time=_iso(now), entry_price=float(price), notional=round(notional, 4), signal_time=_iso(sg.signal_time),
-                 sl=None if sg.carry else float(price - d * sl_d), carry=sg.carry, entry_key=ek)
-        self.positions[key] = p
-        self._remember(ek)
-        self.event("entry", f"{sg.name} {coin} {p['side']} opened at {price:g} (${notional:,.0f})", now)
-        if self._notify("on_open", p, now) is False:         # the broker could not open it for real: forget the position, keep the key
-            self.positions.pop(key, None)
-            self.event("entry_dropped", f"{sg.name} {coin}: entry was not executed", now)
-        return True
+            return changed, None
+        return changed, dict(key=key, sid=sg.sid, name=sg.name, coin=coin, dir=d, side="carry" if sg.carry else ("long" if d > 0 else "short"),
+                             entry_time=_iso(now), entry_price=float(price), notional=round(notional, 4), signal_time=_iso(sg.signal_time),
+                             sl=None if sg.carry else float(price - d * sl_d), carry=sg.carry, entry_key=ek)
 
     @staticmethod
     def _signal_off(pos, sg: Signal, coin: str) -> bool:

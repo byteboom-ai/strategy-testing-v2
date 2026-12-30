@@ -702,6 +702,23 @@ entry price is blocked before anything is sent. With stops of 1.5 ATR this does 
 trading can need more because it holds two coins. The armed total limit is 1,600: with everything on at once the last trade is
 blocked by the limit. Raising the limit is a person's decision.
 
+**Pairs trading opens both sides or none** (`Book._enter` in `src/live/book.py`, `open_together` in `src/live/executor.py`, tests in
+`tests/test_s7_pairs_together.py`). It is long one coin and short the other; one side alone is a different, one-directional trade.
+Each side used to be checked and opened by itself, so a second side that was blocked (below Binance's smallest order, over the total
+limit, not enough margin, coin not armed, account settings not as tested) left the first one open and unhedged. Now, when a signal
+that is long one coin and short another wants to open both in the same step, every check is made for both first, with nothing sent,
+and the total limit and the margin are checked for the sum. One side that cannot be opened blocks both; each gets a BLOCKED record
+with the reason, and the pair is asked for again in the next hour, not every cycle. A side that comes back alone while the other is
+still open (after its stop-loss) is opened alone, as before. Strategies that are long in several coins (Top-3) are not concerned.
+
+What no check can foresee: Binance refusing the second order after the first has filled. The program does not close the open side
+(it has its stop-loss and its time limit, and how long a trade must stay open is the manager's rule). New trades are halted with the
+source `pair`, which only a person clears, and the trade carries a critical alert that says the pair is one-sided.
+
+**Exits before entries.** Within one signal the book now runs every exit first and then the entries. A strategy that lets go of one
+coin and takes another in the same step (Top-3 changing a coin, Dual momentum switching between BTC and ETH) frees its room under the
+total limit before it uses it. The decisions themselves (when to exit, when to enter, at what size) are unchanged.
+
 **Tested** (`tests/test_s3_ten_coins.py`, fake exchange with the real rules of the ten coins): a long and a short trade on every
 coin (quantity, smallest order, stop price and side, moving the stop, signal exit, a stop that fires, a refused stop, close-all),
 the settings check, the size rules, the readiness report and arming. **Not tested:** a real demo order on any of the eight newer coins.

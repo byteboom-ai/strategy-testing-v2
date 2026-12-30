@@ -517,7 +517,55 @@ class DemoExecutor:
         except (TypeError, ValueError):
             return False
 
-    def _plan(self, p, sym) -> dict:
+    def open_together(self, ps: list, now) -> bool:
+        """Asked by the book before it opens both sides of a hedge in one step (Pairs trading: long one coin, short the other).
+        Every check an entry must pass is made for each side first, with nothing sent, and the total limit and the margin are checked for
+        the SUM of them. One side that cannot be opened blocks all: each gets a BLOCKED record that says why, and nothing is sent.
+        What cannot be foreseen here is Binance itself refusing the second order after the first has filled: see one_sided."""
+        found, extra = [], 0.0
+        for p in ps:
+            sym, ids, old = f"{p['coin']}USDT", client_ids(p["entry_key"]), self.legs.get(p["key"])
+            why, checks = [], {}
+            if old is not None and old.get("ids", {}).get("E") == ids["E"]:
+                pass                                                     # this very entry exists already: open_leg takes it over
+            elif old is not None and old["state"] in ("PLANNED", "UNKNOWN", "OPEN", "CLOSING"):
+                why = ["the previous trade of this strategy and coin is not finished"]
+            elif self.journal.get(ids["E"]) is not None:
+                why = ["this entry was tried before"]
+            elif p.get("carry"):
+                why = ["Funding Carry runs last"]
+            else:
+                plan = self._plan(p, sym, extra)
+                why, checks = list(plan["blocked"]), plan["checks"]
+                extra += float(checks.get("notional") or 0.0)
+            found.append((p, sym, ids, why, checks))
+        bad = [(p, why) for p, _, _, why, _ in found if why]
+        if not bad:
+            return True
+        for p, sym, ids, why, checks in found:
+            if self.journal.get(ids["E"]) is not None:
+                continue
+            other = "; ".join(f"{q['coin']}: {', '.join(w)}" for q, w in bad if q is not p)
+            reason = "; ".join(why + ([f"the other side of the pair cannot be opened ({other})"] if other else [])) + "; both sides open together or not at all"
+            stub = dict(name=p["name"], sid=p["sid"], coin=p["coin"], key=p["key"])
+            self.journal.add(self._rec(now, "entry", stub, {"newClientOrderId": ids["E"], "symbol": sym}, "BLOCKED", reason=reason, checks=checks))
+        log.warning("pair not opened: %s", "; ".join(f"{p['coin']}: {', '.join(w)}" for p, w in bad))
+        return False
+
+    def one_sided(self, opened: list, failed: list, now) -> None:
+        """Both sides had passed every check, one was opened, and then the exchange did not take the other. The open side is NOT closed
+        here: it has its stop-loss, and how long a trade must stay open is the manager's rule, not this program's. New trades are halted
+        and a person is told, on the trade itself."""
+        text = (f"{opened[0]['name']}: {', '.join(p['coin'] for p in opened)} was opened but {', '.join(p['coin'] for p in failed)} was not. "
+                "The pair is one-sided: the open side is not hedged. It keeps its stop-loss and its time limit; a person decides whether to close it")
+        for p in opened:
+            leg = self.legs.get(p["key"])
+            if leg is not None:
+                self._alarm(leg, "CRITICAL " + leg["key"] + ": " + text, "pair")
+        self._note("pair-one-sided", text)
+
+    def _plan(self, p, sym, extra: float = 0.0) -> dict:
+        """extra: the notional of entries that are to be opened together with this one (the other side of a pair) and are not open yet."""
         arm = load_arm(self.state_dir)
         r, checks, blocked = self.rules.get(sym), {}, []
         if self.entry_block:
@@ -540,7 +588,7 @@ class DemoExecutor:
             blocked.append("the stop-loss would be closer than two price steps of this coin")
         if notional > arm.max_order_notional:
             blocked.append(f"notional {notional:.2f} above the per-order cap {arm.max_order_notional:.2f}")
-        if self.total_open_notional() + notional > arm.max_total_notional:
+        if self.total_open_notional() + extra + notional > arm.max_total_notional:
             blocked.append("would exceed the total exposure cap")
         marks = self.marks() if callable(self.marks) else (self.marks or {})
         mk = marks.get(sym)
@@ -554,8 +602,8 @@ class DemoExecutor:
         checks.update(margin_needed=round(need, 2), margin_available=avail)
         if avail is None:
             blocked.append("available margin could not be read")
-        elif avail < need:
-            blocked.append(f"insufficient margin ({avail:.2f} available, {need:.2f} needed)")
+        elif avail < need + extra * MARGIN_BUFFER:
+            blocked.append(f"insufficient margin ({avail:.2f} available, {need + extra * MARGIN_BUFFER:.2f} needed)")
         if self.settings_check and not blocked:                         # last, and only for an order that would otherwise go out: three GETs
             found = entry_blocks(self.client, sym)
             checks.update(account_settings="as tested" if not found else "NOT as tested")
@@ -1961,6 +2009,12 @@ class _Hooks:
 
     def on_open(self, p, now):
         return self.ex.open_leg(p, now)
+
+    def can_open_together(self, ps, now):
+        return self.ex.open_together(ps, now)
+
+    def on_one_sided(self, opened, failed, now):
+        self.ex.one_sided(opened, failed, now)
 
     def on_close(self, rec, now):
         self.ex.close_leg(rec, now)
