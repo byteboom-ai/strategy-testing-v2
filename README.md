@@ -226,6 +226,19 @@ outside the marked `state_v2/` folder or belongs to anything else, such as Versi
 Once a day the records and the database are copied to `state_v2/backups/<date>/`; nothing there is replaced or deleted by the bot.
 `tests/test_v2_database_isolation.py` proves this, including a full bot run in which every file access is traced.
 
+**Start-up check.** At every start Version 2 compares the demo account with its own records. Something it cannot match to a record (a position or an order
+it did not place) blocks all NEW trades until a person resumes. Version 2's own open trades are still managed and closed, except on the coin and side that
+holds the unexplained item: there nothing is sent at all, and only the stop-loss already on Binance protects the trade. With nothing of its own open, or with
+damaged records, the start is refused as before. See `tests/test_s1_limited_start.py`.
+
+**A trade without a stop-loss is watched.** Binance cannot change a stop order, so moving one means: cancel the old stop, then place the new one. For a moment
+(about 2 seconds on the demo) the trade has no stop on Binance. `watch_protection` in `src/live/executor.py` counts that time for every open trade, from the
+confirmed cancel, keeps it on disk and shows it on the dashboard (row "Stop-loss protection"). Every cycle the usual careful steps try to put the stop back.
+After 10 seconds without one: critical alert, no new trades. After 60 seconds: if Binance shows less than the trade's quantity, a stop is placed for what it
+does show, never for more, and Binance refusing that stop closes the trade at market for its own quantity. While Binance does not answer (position unreadable,
+or a stop that was sent and never confirmed), no order is sent and the alert repeats with the time. A time of 10 seconds or more is written into the safety
+events. See `tests/test_s1_stop_watch.py`.
+
 Emergency stop: `python scripts/emergency_stop.py halt|status|resume --yes|flatten-plan`.
 
 ## Strategy results panel (display only)

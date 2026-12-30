@@ -421,6 +421,13 @@ class Monitor:
         if self._unmanaged:
             rows.append(dict(name="Open demo trades", status="blocked", detail=f"NOT MANAGED: {len(self._unmanaged)} open trade(s) on record, but execution mode is "
                              f"'{s.execution_mode}'. Only their stop-loss on Binance is active: " + "; ".join(self._unmanaged[:5])))
+        if self.executor is not None and hasattr(self.executor, "protection_view"):
+            p = self.executor.protection_view()
+            bare = "; ".join(f"{b['key']} for {b['seconds']:.0f}s" for b in p["without_stop"])
+            history = f"{p['gaps']} time(s) without a stop so far, longest {p['longest_gap_s']:.1f}s" + (f", {p['long_gaps']} longer than {p['alert_after_s']:g}s" if p["long_gaps"] else "")
+            rows.append(dict(name="Stop-loss protection", status="blocked" if bare else "connected",
+                             detail=(f"NO STOP-LOSS on Binance: {bare}. " if bare else
+                                     f"no open trade is without a stop-loss ({p['open_trades']} open). " if p["open_trades"] else "no open trades. ") + history))
         if self.executor is not None and load_arm(s.state_dir) is None:
             rows.append(dict(name="Arming", status="partial", detail="NOT ARMED: no new trades. Open trades are still managed and closed"))
         if self.safety is not None:

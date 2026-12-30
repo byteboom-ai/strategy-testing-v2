@@ -146,6 +146,10 @@ class SafetyGuard:
         except Exception:  # noqa: BLE001  (no usable time: treat as just halted)
             return 0.0
 
+    def note(self, kind: str, text: str) -> None:
+        """Write something into the safety events that a person should be able to find later. It halts nothing."""
+        self._event(kind, text)
+
     def _event(self, kind: str, text: str) -> None:
         ev = _read(self.dir / EVENT_FILE, []) or []
         ev.append(dict(time=self.clock().isoformat(), kind=kind, text=text))
