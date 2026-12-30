@@ -287,3 +287,26 @@ def test_the_test_script_says_what_to_do_when_the_subscription_token_is_refused_
     limit = Script(monkeypatch, tmp_path, (printed(is_error=True, structured_output=None, usage=zero, total_cost_usd=0, result="Claude usage limit reached."), 1, ""))
     assert limit.go("--send", "--confirm", "ASK CLAUDE") == 1 and "FAILED (rate_limit)" in limit.text and "usage limit or rate limit of the Claude subscription" in limit.text
     assert TOKEN not in refused.text + limit.text
+
+
+# ---------------------------------------------------------------------- switching the advisor on for a server
+def test_a_server_can_switch_the_advisor_on_but_nothing_outside_the_file_can_make_it_act(monkeypatch):
+    monkeypatch.setattr(st, "load_dotenv", lambda *a, **k: None)
+    for n in list(st.SECRET_NAMES) + ["V2_AI_PROVIDER", "V2_AI_MODE"]:
+        monkeypatch.delenv(n, raising=False)
+    assert st.LiveSettings.from_env().ai.mode == "off"                                   # the file's word when nobody says otherwise
+    monkeypatch.setenv("V2_AI_MODE", "real")
+    for name in ("V2_AI_EXECUTE", "V2_EXECUTE", "V2_AI_ACTS", "V2_HOLD_EXTENSION_ENABLED"):
+        monkeypatch.setenv(name, "true")
+    s = st.LiveSettings.from_env()
+    assert s.ai.mode == "real" and s.ai.execute is False and s.ai.acts is False and s.hold.extension_enabled is False
+    monkeypatch.setenv("V2_AI_MODE", " OFF ")
+    assert st.LiveSettings.from_env().ai.mode == "off"
+    monkeypatch.setenv("V2_AI_MODE", "live")
+    with pytest.raises(ValueError):
+        st.LiveSettings.from_env()
+    text = (ROOT / "src" / "live" / "settings.py").read_text(encoding="utf-8")
+    body = text[text.index("    def from_env("):]
+    assert body.count('e("AI_') == 2 and 'e("AI_PROVIDER")' in body and 'e("AI_MODE")' in body       # these two words, and no other, come from outside
+    compose = (ROOT / "docker-compose.coolify.yml").read_text(encoding="utf-8")
+    assert "V2_AI_MODE: ${V2_AI_MODE:-}" in compose and "EXECUTE: $" not in compose.replace("V2_EXECUTION_MODE: $", "")

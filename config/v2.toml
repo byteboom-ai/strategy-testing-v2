@@ -36,7 +36,8 @@ recent_candles = 24             # 1h candles included in the picture of a trigge
 # The advisor. It answers each trigger with HOLD, UPDATE_STOP_LOSS or EXIT; Python checks the answer and writes it to
 # state_v2/decisions.jsonl. The advisor never has Binance keys and never sends an order.
 [ai]
-mode = "off"                    # "off"  = no advisor: stops, signal exits and the 24-hour close work as always
+mode = "off"                    # (V2_AI_MODE in the environment wins over this line; nothing in the environment can change `execute`)
+                                # "off"  = no advisor: stops, signal exits and the 24-hour close work as always
                                 # "mock" = fixed test rules, NOT Claude (for testing the machinery without cost)
                                 # "real" = Claude. Needs V2_ANTHROPIC_AUTH_TOKEN or V2_ANTHROPIC_API_KEY in .env.v2; without it the
                                 #          bot refuses to start. It is never replaced by the mock.

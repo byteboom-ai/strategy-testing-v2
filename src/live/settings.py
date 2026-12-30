@@ -20,6 +20,8 @@ AI_TOKEN_NAME, AI_KEY_NAME, AI_URL_NAME = "V2_ANTHROPIC_AUTH_TOKEN", "V2_ANTHROP
 DASH_PASSWORD_NAME = "V2_DASHBOARD_PASSWORD"               # set = the dashboard asks for a name and this password (needed on a server)
 CC_TOKEN_NAME = "V2_CLAUDE_CODE_OAUTH_TOKEN"               # a Claude subscription token (`claude setup-token`), for [ai] provider = "claude_code"
 AI_PROVIDER_NAME = "V2_AI_PROVIDER"                        # optional: which door real mode uses (not a secret); wins over the settings file
+AI_MODE_NAME = "V2_AI_MODE"                                # optional: off, mock or real; wins over the settings file. A server is set this way.
+#                                                            There is NO such name for [ai] execute: acting is switched on in the file only.
 SECRET_NAMES = ("V2_BINANCE_DEMO_API_KEY", "V2_BINANCE_DEMO_API_SECRET", AI_TOKEN_NAME, AI_KEY_NAME, DASH_PASSWORD_NAME, CC_TOKEN_NAME)
 DEFAULT_PORT, V1_PORT = 8766, 8765
 DEFAULT_STATE_DIR = "state_v2"
@@ -429,7 +431,8 @@ class LiveSettings:
             demo_spot_url=e("BINANCE_DEMO_SPOT_URL"),
             state_dir=ROOT / e("STATE_DIR", state.get("dir", DEFAULT_STATE_DIR)),
             manage=ManageConfig.from_config(cfg.get("manage")),
-            ai=(ai := AIConfig.from_config({**(cfg.get("ai") or {}), **({"provider": e("AI_PROVIDER").strip().lower()} if e("AI_PROVIDER") else {})})),
+            ai=(ai := AIConfig.from_config({**(cfg.get("ai") or {}),
+                                            **{k: v for k, v in (("provider", e("AI_PROVIDER").strip().lower()), ("mode", e("AI_MODE").strip().lower())) if v}})),
             hold=HoldConfig.from_config(cfg.get("hold")),
             ai_base_url=check_ai_url(e("ANTHROPIC_BASE_URL", ai.base_url)),
             _ai_token=e("ANTHROPIC_AUTH_TOKEN"),
