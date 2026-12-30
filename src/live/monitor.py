@@ -267,6 +267,30 @@ class Monitor:
             self.manage_error = redact(f"{type(e).__name__}: {e}")[:200]
             log.exception("looking for the advisor's answer failed (trading and safety are not affected)")
 
+    def _advisor_context(self, trade: dict, now) -> dict:
+        """What the bot knows beyond one trade, for a question to the advisor (context.py). Copies and readings only: nothing in here
+        can send, change or halt anything, and it is worked out only when a question is about to be asked."""
+        from . import context, explain
+        from .triggers import trades_from_legs
+
+        trades = trades_from_legs(self.executor.legs)
+
+        def account() -> dict:
+            ex, out = self.executor, dict(open_trades=len(trades), open_exposure_usd=round(self.executor.total_open_notional(), 2))
+            arm = load_arm(ex.state_dir)
+            out["exposure_cap_usd"] = None if arm is None else arm.max_total_notional
+            if self.safety is not None:
+                v = self.safety.view()
+                out.update(equity_at_start_of_day_usd=v.get("start_equity"), loss_today_pct=v.get("loss_today_pct"),
+                           daily_loss_limit_pct=v.get("loss_limit_pct"), halted=bool(v.get("halted")))
+            return out
+
+        return context.build(trade, now=now, trades=trades, prices=self._demo_prices().copy(),
+                             strategies=self.strategies, reading=self._desk.now_reading, docs=explain.docs,
+                             candles_1h=self.feed.data.candles.get("1h", {}), candles_4h=self.feed.data.candles.get("4h", {}),
+                             account=account, hold_limit_hours=ExecConfig().max_hold_hours,
+                             atr_average=self.manager.cfg.atr_average_candles)
+
     def _ai_act(self, now) -> None:
         """Phase 6. The actor checks everything again by itself and uses the executor's existing stop replacement and exit. The hold
         policy can only postpone the time limit. Neither can halt trading, clear a halt or change a safety state."""
@@ -380,6 +404,7 @@ class Monitor:
             mk = self.demo_market
             trades = trades_from_legs(self.executor.legs) if self.executor is not None else []
             now = self.clock()
+            self.manager.context_of = self._advisor_context          # read only: what a question is told beyond its one trade
             self.manager.step(now, trades, self._demo_prices().copy(), mk is not None and mk.prices_fresh(),
                               self.feed.data.candles.get("1h", {}), self.feed.candles_fresh("1h"))
             self._ai_act(now)

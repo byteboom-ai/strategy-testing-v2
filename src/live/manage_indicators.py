@@ -54,9 +54,9 @@ def volume_ratio(volume: pd.Series, n: int = 20) -> pd.Series:
     return volume / volume.shift(1).rolling(n).mean()
 
 
-def completed(df: pd.DataFrame, now: pd.Timestamp) -> pd.DataFrame:
-    """Only candles that have closed at `now`."""
-    return df[df.index + HOUR <= now]
+def completed(df: pd.DataFrame, now: pd.Timestamp, period: pd.Timedelta = HOUR) -> pd.DataFrame:
+    """Only candles that have closed at `now`. `period` is how long one candle lasts (1 hour unless said otherwise)."""
+    return df[df.index + period <= now]
 
 
 def _f(v, nd=6):
@@ -73,18 +73,19 @@ def _crossed(prev, cur, level_prev, level_cur) -> int:
     return 0
 
 
-def snapshot(df: pd.DataFrame | None, now: pd.Timestamp, atr_average: int = 50) -> dict:
-    """The indicators at the newest completed candle. {'ready': False, 'why': ...} when they cannot be trusted."""
+def snapshot(df: pd.DataFrame | None, now: pd.Timestamp, atr_average: int = 50, period: pd.Timedelta = HOUR) -> dict:
+    """The indicators at the newest completed candle. {'ready': False, 'why': ...} when they cannot be trusted.
+    `period` is the length of one candle: 1 hour for everything a trigger compares; context.py also reads 4-hour candles for the advisor."""
     if df is None or not len(df):
         return dict(ready=False, why="no candles")
     missing = [c for c in COLUMNS if c not in df.columns]
     if missing:
         return dict(ready=False, why="candles have no " + ", ".join(missing))
-    df = completed(df, now)
+    df = completed(df, now, period)
     if len(df) < MIN_CANDLES:
         return dict(ready=False, why=f"only {len(df)} completed candles, {MIN_CANDLES} needed")
     last = df.index[-1]
-    if last + HOUR * (1 + STALE_HOURS) < now:
+    if last + period * (1 + STALE_HOURS) < now:
         return dict(ready=False, why=f"newest completed candle is from {last.isoformat()}")
     tail = df[list(COLUMNS)].iloc[-MIN_CANDLES:]
     if not np.isfinite(tail.to_numpy(dtype=float)).all() or (tail[["open", "high", "low", "close"]] <= 0).any().any():
@@ -102,7 +103,7 @@ def snapshot(df: pd.DataFrame | None, now: pd.Timestamp, atr_average: int = 50) 
     x3 = float(x.iloc[-1] - x.iloc[-4]) if math.isfinite(float(x.iloc[-4])) else 0.0
     ratio = float(a.iloc[-1] / a_avg.iloc[-1]) if math.isfinite(float(a_avg.iloc[-1])) and a_avg.iloc[-1] > 0 else None
     return dict(
-        ready=True, source="production 1h candles, completed only", candle=last.isoformat(),
+        ready=True, source=f"production {int(period / HOUR)}h candles, completed only", candle=last.isoformat(),
         rsi=_f(r.iloc[-1], 3), rsi_before=_f(r.iloc[-2], 3),
         macd=_f(m["macd"].iloc[-1] / close, 8), macd_signal=_f(m["signal"].iloc[-1] / close, 8),            # as a share of the price
         macd_hist=_f(m["hist"].iloc[-1] / close, 8), macd_hist_before=_f(m["hist"].iloc[-2] / prev, 8),

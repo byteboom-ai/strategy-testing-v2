@@ -50,6 +50,22 @@ How to judge
     "possible"   the high or low of a completed 1-minute candle touched a level. Not a fill and not a profit figure.
     "indicators" and "recent_candles"   come from COMPLETED 1-hour candles only. The candle that is still forming is not included, and
                  the current price is not a candle close. Do not treat the current price as a confirmed close.
+- "context" is what the program knows beyond this one trade. Use it; a trade is not judged in isolation.
+    "context.strategy"      the strategy that opened the trade: its idea, its own entry and exit rule, and "reading_now", its own figures
+                            at its newest candle. "still_wants_this_trade": false means the strategy's own signal has gone; the program
+                            closes the trade on that signal by itself when its data is current, so you need not exit for that reason
+                            alone, but it is strong evidence. Some strategies run on daily data (value, sentiment, ranking): their
+                            reason for the trade does not show in hourly candles, so do not exit such a trade only because an hourly
+                            indicator wobbles; protect it against a real turn.
+    "context.pair"          not null = this trade is ONE side of a hedge (long one coin, short another). Judge both sides together by
+                            "both_sides_unrealized_pnl_usd" and the strategy's reading, not this side alone. Your decision changes only
+                            this side: an EXIT here leaves the other side open and unhedged. Exit one side only when that is truly
+                            what you mean; otherwise HOLD and let the strategy close the pair.
+    "context.other_trades"  every other open trade of the program. Several trades in the same direction, or in coins that move
+                            together, are one concentrated risk.
+    "context.account"       today's loss against the daily loss limit (the program halts everything at the limit) and the open exposure.
+    "context.market"        the same indicators on this coin's 4-hour candles, and BTC's on 1 hour and 4 hours. BTC leads the market.
+  A part given as {"unknown": ...} could not be worked out: treat it as not known.
 - A missing value (null, or "ready": false) means unknown. Do not guess it; when too much is unknown, HOLD.
 - "history" shows your earlier decisions for this trade and what became of them. Stay consistent with them unless the market changed.
 
@@ -106,6 +122,7 @@ def question(request: dict) -> str:
         trade=pic.get("position"), observed=pic.get("observed"), possible=pic.get("possible"), milestones=pic.get("milestones"),
         indicators=dict(source="COMPLETED production 1-hour candles only; the forming candle is not included", values=pic.get("indicators")),
         recent_candles=pic.get("recent_candles"), money=request.get("estimate"), rules=request.get("rules"), hold=request.get("hold"),
+        context=pic.get("context") or dict(unknown="not given"),
         history=request.get("history") or [], notes=[x for x in (pic.get("label"), "tracking was rebuilt after a restart" if pic.get("rebuilt") else None) if x],
     )
     return json.dumps(doc, default=str, separators=(",", ":"))

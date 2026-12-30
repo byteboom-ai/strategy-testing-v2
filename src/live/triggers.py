@@ -95,6 +95,7 @@ class Manager:
         self.cfg, self.fetch = cfg, minute_fetch
         self.decider = decider                     # advisor.DecisionLayer (the mock or real Claude; it only records) or None
         self.hold = hold                           # extension.HoldPolicy or None: says when a holding-time review is due
+        self.context_of = None                     # set by the loop: (trade, now) -> what the bot knows beyond this trade (context.py)
         self.store = Store(folder)
         self._told: dict[str, set] = {}            # trade -> every event id a written trigger carried (exact, from the log)
         self.warnings: list[str] = []
@@ -475,7 +476,8 @@ class Manager:
                         st["to_decide"].remove(x)
                     q["reasons"] = [r for x in first for r in x["reasons"] if not (r.get("id") in seen_ids or seen_ids.add(r.get("id")))]
                 rec = self.decider.evaluate(trigger=q["trigger"], attempt=q["attempt"], trade=t, reasons=q["reasons"],
-                                            picture=self._picture(st, t, now, px, ind, df), stop=confirmed_stop(t), price=float(px) if seen else None, **args)
+                                            picture=dict(self._picture(st, t, now, px, ind, df), context=self._context(t, now)),
+                                            stop=confirmed_stop(t), price=float(px) if seen else None, **args)
             self.decider.error = ""
         except Exception as e:  # noqa: BLE001   (the recorder of decisions broke: tracking and triggers go on, the question stays owed)
             self.decider.error = redact(f"{type(e).__name__}: {e}")[:200]
@@ -500,6 +502,16 @@ class Manager:
                                      hours_held=(now - _ts(fl.trade["fill_time"])).total_seconds() / 3600)
             except Exception as e:  # noqa: BLE001
                 self.decider.error = redact(f"{type(e).__name__}: {e}")[:200]
+
+    def _context(self, t: dict, now: pd.Timestamp) -> dict:
+        """What the bot knows beyond this one trade (context.py), for a QUESTION only: it is not kept in the trigger record. Never raises."""
+        if self.context_of is None:
+            return dict(unknown="not given by the loop")
+        try:
+            return self.context_of(t, now)
+        except Exception as e:  # noqa: BLE001   (the question goes out without it, and says so)
+            self._warn(f"the wider picture for a question failed ({type(e).__name__})")
+            return dict(unknown=f"could not be worked out ({type(e).__name__})")
 
     def _picture(self, st: dict, t: dict, now: pd.Timestamp, px, ind: dict, df) -> dict:
         d, entry, best, sl, stop = st["dir"], st["entry_price"], st["best_observed"], t.get("sl"), confirmed_stop(t)

@@ -845,3 +845,33 @@ closing that one trade) needs `V2_AI_EXECUTE=true` as well, spelled exactly. Sta
 name in the environment and stays a setting of the file. The first question to real Claude was asked on the server on 30 December 2026
 through the subscription door (3.0 seconds, 3,838 tokens in, 239 out, HOLD, accepted by the checks). Acting on a decision has still
 only been tested on the fake exchange: the first real stop move or exit on the demo account is to be looked at afterwards.
+
+## 20. When Claude is asked, and what it is told (30 December 2026)
+
+**When.** Never on a timer. A question is sent only when a trigger of `[manage]` fires for an OPEN trade: a profit milestone (+1%, +2%,
++3%), a sharp pullback from the best price, the price nearing the stop, a sharp adverse 1-hour candle, unusual volatility, momentum
+turning against the trade, or (only with `[hold] extension_enabled`) the holding-time review. Triggers of one trade within
+`cooldown_minutes` (15) become ONE question. From the 6th question about a trade in a day only the important triggers are asked about;
+the 10th is the last. With no open trade nothing is asked. Every question that is not sent is written down with its reason.
+
+**What.** Until this date a question carried the one trade only: position, observed prices, 1-minute extremes, milestones, 1-hour
+indicators, the last 24 one-hour candles, costs, rules and the earlier decisions. It did not say which strategy had opened the trade or
+why, whether that strategy's signal was still on, that a trade was one side of a pair, what else was open, or how the account stood.
+`src/live/context.py` now adds, from what the bot already holds in memory (no new data source, no new request to anyone):
+
+| Part | What it holds |
+|---|---|
+| `context.strategy` | the strategy's idea, its own entry and exit rule, and its readings now (the dashboard's figures; is its signal still on) |
+| `context.pair` | for a hedge: the other side, and the result of both sides together |
+| `context.other_trades` | every other open trade with side, profit and confirmed stop |
+| `context.account` | today's loss against the daily limit, open exposure against its cap |
+| `context.market` | this coin's indicators on 4-hour candles, and BTC's on 1 hour and 4 hours |
+
+It is worked out only at the moment a question is asked, is not kept in the trigger record, and a part that fails is sent as
+`{"unknown": ...}` instead of stopping the question. The file only reads. Size: about 1,300 to 1,800 more input tokens per question, and
+about 550 for the longer instructions (measured on built examples, not yet on the server).
+
+**Still not told.** News, order-book depth, open interest, and anything Claude could look up by itself: it is given no tools on purpose.
+
+**Open choice for the owner.** An EXIT about one side of a pair closes that side only, as a stop-loss on one side always has. Claude is
+now told so and asked to judge the pair as a whole. Whether an EXIT should close BOTH sides is not decided and not built.
