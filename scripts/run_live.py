@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.live.instance import NotOurState, StartupCheck, claim_state_dir  # noqa: E402
+from src.live.instance import NotOurState, StartupCheck, claim_state_dir, clear_running, mark_running, new_run_token, other_runner  # noqa: E402
 from src.live.settings import LiveSettings, check_port, setup_logging  # noqa: E402
 
 
@@ -112,10 +112,29 @@ def build_management(s, *, execu, guard, rules, startup, say=print) -> dict:
     return out
 
 
+def running_elsewhere(state_dir, take_over: bool = False, say=print) -> str:
+    """"" = this program may start. Otherwise the reason: another Version 2 program (a second start, or close-all doing the work itself)
+    said within the last three minutes that it works on the trade records. Two programs must never write the same records.
+    The port test above finds a running dashboard; this finds a program whose dashboard hangs or uses another port."""
+    m = other_runner(state_dir, "")
+    if m is None:
+        return ""
+    who = f"another Version 2 program ({m['role']}, process {m['pid']}) reported {m['age']:.0f} seconds ago that it works on the trade records"
+    if take_over:
+        say(f"WARNING: {who}. Started anyway because of --take-over.")
+        return ""
+    from src.live.instance import RUN_STALE_S
+
+    return (f"{who}. If it is still running, stop it first. If it has ended (a crash), start again in {max(RUN_STALE_S - m['age'], 1):.0f} seconds, "
+            "or now with --take-over. Nothing was sent.")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true", help="run one cycle and print a summary instead of serving the dashboard")
     ap.add_argument("--host"), ap.add_argument("--port", type=int)
+    ap.add_argument("--take-over", action="store_true", help="start although another Version 2 program left a fresh note in RUNNING.json. "
+                                                             "Only when you know that program has ended")
     args = ap.parse_args()
     setup_logging(logging.INFO)
     s = LiveSettings.from_env()
@@ -136,6 +155,10 @@ def main() -> int:
             if sk.connect_ex(("127.0.0.1" if host == "0.0.0.0" else host, port)) == 0:
                 print(f"STOPPED: something already answers on port {port}. Is Version 2 already running?")
                 return 2
+        problem = running_elsewhere(s.state_dir, args.take_over)
+        if problem:
+            print("STOPPED:", problem)
+            return 2
     from src.live.monitor import Monitor
 
     from src.live.demo import DemoAccount
@@ -206,8 +229,11 @@ def main() -> int:
     except StartRefused as e:
         print(f"STOPPED: {e} Nothing was sent.")
         return 2
+    token = None if args.once else new_run_token()            # from here on this program says in RUNNING.json that it works on the records
+    if token:
+        mark_running(s.state_dir, "bot", token)
     mon = Monitor(s, demo=demo, dryrun=dry, safety=guard, executor=execu, demo_market=market, startup=startup, manager=parts["manager"],
-                  actor=parts["actor"], hold=parts["hold"], clock_watch=parts["watch"])
+                  actor=parts["actor"], hold=parts["hold"], clock_watch=parts["watch"], run_token=token)
     parts["attach"](mon)                                       # read only: the last reconciliation result and its age
     if args.once and execu is not None:
         print("--once is not allowed while demo execution is on (it would trade). Start the dashboard normally instead.")
@@ -227,7 +253,10 @@ def main() -> int:
     from src.live.server import create_app
 
     print(f"Version 2 dashboard: http://{host}:{port}   (execution: {s.execution_mode}; stop with Ctrl+C)")
-    uvicorn.run(create_app(mon), host=host, port=port, log_level="warning")
+    try:
+        uvicorn.run(create_app(mon), host=host, port=port, log_level="warning")
+    finally:
+        clear_running(s.state_dir, token)                      # an orderly end: the next start need not wait
     return 0
 
 

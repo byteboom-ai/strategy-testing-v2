@@ -43,8 +43,11 @@ def _num(v):
 class Monitor:
     def __init__(self, settings: LiveSettings, feed: LiveFeed | None = None, book: Book | None = None, strategy_list=None,
                  clock=None, demo=None, dryrun=None, safety=None, executor=None, demo_market=None, startup=None, manager=None,
-                 actor=None, hold=None, clock_watch=None):
+                 actor=None, hold=None, clock_watch=None, run_token=None):
         self.s = settings
+        self.run_token = run_token                # this program's note in RUNNING.json (instance.py); None = no note is kept (tests, --once)
+        self.displaced = ""                       # set when another program took the trade records over: then this one sends nothing more
+        self._beats = 0
         self.executor = executor                  # DemoExecutor (real DEMO orders) or None (the default)
         self.manager = manager                    # triggers.Manager (tracking, triggers, and the advisor's recorded answers) or None
         self.actor = actor                        # ai_actions.Actor (Phase 6: acts on a checked decision) or None = decisions are only recorded
@@ -147,9 +150,10 @@ class Monitor:
             sigs, px = self._signals(now), self.feed.prices.copy()          # (the copy keeps its "production" label)
             c1h, ok = self.feed.data.candles.get("1h", {}), self.feed.prices_fresh()
             self.book.step(now, sigs, px, c1h, prices_ok=ok)
-            if self.executor is not None:
-                self._executor_cycle(now, sigs, px, ok)
-            self._close_all_tick(now)
+            if self._owner():
+                if self.executor is not None:
+                    self._executor_cycle(now, sigs, px, ok)
+                self._owner() and self._close_all_tick(now)
             if self.dryrun is not None:           # same decisions, separate book: journals the orders that would be sent
                 self._safety_tick()
                 dsigs = sigs
@@ -191,9 +195,37 @@ class Monitor:
                     self._watch_look()
                     watch_at = time.monotonic() + WATCH_LOOK_SECONDS
 
+    def _owner(self) -> bool:
+        """Is this still the one program that works on the trade records? It renews its note in RUNNING.json, and looks first whether
+        another program has written its own note over it (close-all doing the work itself does that when this program gave no sign for
+        three minutes). If so, the records on disk are newer than what this program has in memory: from then on it sends no order and
+        writes no trade record, and says so until it is started again. A note that cannot be written is not a reason to stop."""
+        if self.run_token is None:
+            return True
+        if self.displaced:
+            return False
+        try:
+            from .instance import mark_running, runner
+
+            m = runner(self.s.state_dir)
+            if m is not None and m["token"] != self.run_token and self._beats:
+                self.displaced = (f"another Version 2 program ({m['role']}, process {m['pid']}) took over the trade records while this one gave no sign. "
+                                  "This program sends no orders and manages no trades any more: stop it and start it again")
+                log.critical(self.displaced)
+                if self.safety is not None:
+                    self.safety.note("displaced", self.displaced)
+                return False
+            mark_running(self.s.state_dir, "bot", self.run_token)
+            self._beats += 1
+        except Exception:  # noqa: BLE001
+            log.exception("the note in RUNNING.json could not be renewed")
+        return True
+
     def _watch_busy(self) -> bool:
         """Does a trade of ours have no stop-loss on Binance right now (see DemoExecutor.needs_look)? Reads memory only."""
         try:
+            if self.displaced:
+                return False
             return self.executor is not None and (self.startup is None or self.startup.manages) and self.executor.needs_look()
         except Exception:  # noqa: BLE001
             return False
@@ -203,7 +235,7 @@ class Monitor:
         else. No signal is read and no trade is opened here. The cycle is 20 seconds long; without this the 10-second alert could come
         after 30 seconds and the 60-second last resort after 80. Whatever goes wrong is shown and the loop goes on."""
         try:
-            if self._startup_ok():
+            if self._owner() and self._startup_ok():
                 self.executor.retry_pending(self.clock())
         except Exception as e:  # noqa: BLE001
             from .settings import redact
@@ -239,6 +271,8 @@ class Monitor:
         """Phase 6. The actor checks everything again by itself and uses the executor's existing stop replacement and exit. The hold
         policy can only postpone the time limit. Neither can halt trading, clear a halt or change a safety state."""
         mk = self.demo_market
+        if self.displaced:
+            return
         if self.actor is not None:
             self.actor.step(now)
         if self.hold is not None:
@@ -253,19 +287,25 @@ class Monitor:
         'limited' (things on the account that V2 cannot match to its records, while it has open trades): the executor works, opens nothing,
         and does not touch the coins and sides concerned. New trades are halted until a person resumes."""
         st, ex = self.startup, self.executor
-        if st is None or st.passed:
-            if ex is not None:
-                ex.entry_block, ex.frozen_sides = "", set()
+        if st is None:
             return True
         e = ((self.demo.state() if self.demo is not None else None) or {}).get("exchange")
-        if st.result.status != "limited" or (e and e.get("ok") and (ex is None or ex.reading_is_current(e))):
+        current = bool(e and e.get("ok") and (ex is None or ex.reading_is_current(e)))
+        if st.passed:
+            if current and ex is not None:
+                st.recheck(e)                          # while running: something new that V2 cannot match to its records (two readings in a row)
+            if st.passed:
+                if ex is not None:
+                    ex.entry_block, ex.frozen_sides = "", set()
+                return True
+        elif st.result.status != "limited" or current:
             st.check(e)                                # (a reading older than our own last order would show a closed trade as unexplained)
         if ex is not None:
-            limited = st.result.status == "limited"
-            ex.entry_block = "the start-up check found things on the account that V2 cannot match to its records" if limited else ""
+            limited, what = st.result.status == "limited", "account check" if st.midrun else "start-up check"
+            ex.entry_block = f"the {what} found things on the account that V2 cannot match to its records" if limited else ""
             ex.frozen_sides = set(st.result.frozen) if limited else set()
             if limited and self.safety is not None:
-                self.safety.halt("start-up check: " + st.result.text[:260], "startup")      # (kept as it is when a halt that needs a person exists already)
+                self.safety.halt(f"{what}: " + st.result.text[:260], "startup")             # (kept as it is when a halt that needs a person exists already)
         return st.manages
 
     def _executor_cycle(self, now, sigs, signal_px, ok) -> None:
@@ -480,6 +520,8 @@ class Monitor:
         rows = [dict(name="Binance market data", **md), dict(name="Binance demo account", **demo)]
         if self.startup is not None:
             rows.append(dict(name="Version 2 start-up check", **self.startup.view()))
+        if self.displaced:
+            rows.append(dict(name="Trade records", status="blocked", detail="STOPPED, no orders of any kind: " + self.displaced))
         if self.demo_market is not None:
             m = self.demo_market
             rows.append(dict(name="Demo prices (for demo trades)", status="connected" if m.prices_fresh() and not m.error else "delayed" if m.prices_at is not None else "not_checked",
@@ -682,5 +724,5 @@ class Monitor:
             strategies=self._strategy_rows(now), skipped=[],             # in the set but switched off: none (News trading was archived, it is not in the set)
             open_trades=open_rows, recent_trades=recent, desk=self._desk_view(now, px), prices=dict(px),
             min_hold=self.cfg.min_hold_hours, max_hold=self.cfg.max_hold_hours, poll_seconds=self.s.poll_seconds,
-            error=self.last_cycle_error or (self.startup.view()["detail"] if self.startup is not None and self.startup.result.status in ("refused", "limited") else ""),
+            error=self.displaced or self.last_cycle_error or (self.startup.view()["detail"] if self.startup is not None and self.startup.result.status in ("refused", "limited") else ""),
         )

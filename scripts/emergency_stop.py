@@ -13,7 +13,8 @@
 
 close-all: new trades are halted first and stay halted. Each trade is closed for its own recorded quantity. Nothing Version 2 has no
 record of is touched: it is listed. "DONE" is printed only when the account was read again and nothing of Version 2 is left.
-A running Version 2 does the work itself at its next cycle (it owns the records); with none running, this command does it.
+A running Version 2 does the work itself at its next cycle (it owns the records); with none running, this command does it,
+and keeps at it for about ten minutes. Only one program works on the trade records at a time (RUNNING.json in the state folder).
 With execution switched off (V2_EXECUTION_MODE=off) no order can be sent, so close-all then only says what is open.
 """
 import json
@@ -24,16 +25,23 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.live.instance import NotOurState, claim_state_dir  # noqa: E402
+from src.live.instance import NotOurState, claim_state_dir, clear_running, mark_running, new_run_token, other_runner, runner  # noqa: E402
 from src.live.safety import EVENT_FILE, STATE_FILE, SafetyGuard, flatten_plan  # noqa: E402
 from src.live.settings import LiveSettings  # noqa: E402
 
 WAIT_SECONDS = 120            # how long close-all waits for a running Version 2 to finish
-PASSES = 10                   # how often close-all looks again when it does the work itself (about a minute)
+PASSES = 100                  # how often close-all looks again when it does the work itself (about ten minutes: an exit Binance refuses
+                              # is sent again after 15, 30, 60, 120 and 300 seconds, and ten looks saw only the first two of those)
 
 
 def pause(seconds: float) -> None:
     time.sleep(seconds)
+
+
+def clock():
+    import pandas as pd
+
+    return pd.Timestamp.now(tz="UTC")
 
 
 def bot_answers(s) -> bool:
@@ -84,8 +92,14 @@ def hand_over(s, ca, wait: float) -> int:
 
 
 def direct(s, g, ca, passes: int = PASSES) -> int:
-    import pandas as pd
+    token = new_run_token()
+    try:
+        return _direct(s, g, ca, passes, token)
+    finally:
+        clear_running(s.state_dir, token)                                    # only its own note; the next program need not wait
 
+
+def _direct(s, g, ca, passes: int, token: str) -> int:
     from src.live.executor import SETTLE_SECONDS, unfinished_trades
     from src.live.instance import StartupCheck, initialized
 
@@ -98,6 +112,13 @@ def direct(s, g, ca, passes: int = PASSES) -> int:
     if not initialized(s.state_dir):
         print("Version 2 has never passed its first start on this demo account, so it has no trades. Nothing to close.")
         return 0
+    busy = other_runner(s.state_dir, token)
+    if busy:                                                                 # (a running bot was handed the work before this point)
+        print(f"NOTHING WAS SENT: another Version 2 program ({busy['role']}, process {busy['pid']}) reported {busy['age']:.0f} seconds ago that it works "
+              "on the trade records.\nTwo programs must not write the same records. Wait until it has ended, then run this command again. "
+              "New trades stay halted.")
+        return 1
+    mark_running(s.state_dir, "close-all", token)
     req = ca.ask(s.state_dir)
     try:
         ex, reader = build(s, g)
@@ -114,10 +135,14 @@ def direct(s, g, ca, passes: int = PASSES) -> int:
         return end(rep, 0 if rep["status"] == "done" else 1)
     ex.frozen_sides = set(st.frozen) if st.status == "limited" else set()
     ex.entry_block = "close-all"
-    ex.resolve_unfinished_orders(pd.Timestamp.now(tz="UTC"))
+    ex.resolve_unfinished_orders(clock())
     rep, shown = None, None
     for _ in range(passes):
-        now = pd.Timestamp.now(tz="UTC")
+        now = clock()
+        if (runner(s.state_dir) or {}).get("token") != token:                # another program wrote its note over ours: the records are its now
+            print("STOPPED: another Version 2 program has taken over the trade records. This command sends nothing more; look at `status`.")
+            return 1
+        mark_running(s.state_dir, "close-all", token)
         ca.step(ex, g, now)
         pause(SETTLE_SECONDS + 1.0)                                          # Binance needs a moment before it shows what the orders did
         reading = reader()
@@ -152,14 +177,15 @@ def close_all(s, g, argv: list[str], ask=input) -> int:
         print("Their stop-loss on Binance is all that protects them." if on_record else "No open trade is on record.")
         print("Switching execution on is a person's decision (V2_EXECUTION_MODE=demo). After that, run this command again.")
         return 2
-    running = bot_answers(s)
+    note = other_runner(s.state_dir, "")
+    running = bot_answers(s) or bool(note and note["role"] == "bot")         # a bot whose dashboard hangs still renews its note every cycle
     print("close-all will:\n  1. halt new trades (the halt stays until a person resumes)\n  2. close every open trade of Version 2 on the DEMO account, "
           "each for its own recorded quantity\n  3. read the account again and say what is left. Nothing Version 2 has no record of is touched.")
     print(f"Open trades on record: {len(on_record)}" + ("" if on_record else " (the account is still read and checked)"))
     for t in on_record:
         print("   ", t)
-    print(f"A running Version 2 answers on port {s.port}: it does the work at its next cycle." if running else
-          f"No Version 2 answers on port {s.port}: this command does the work itself.")
+    print(f"A running Version 2 answers on port {s.port}, or reported in the last three minutes: it does the work at its next cycle." if running else
+          f"No Version 2 answers on port {s.port} and none has reported in the last three minutes: this command does the work itself.")
     if "--confirm" in argv:
         typed = argv[argv.index("--confirm") + 1] if argv.index("--confirm") + 1 < len(argv) else ""
     else:

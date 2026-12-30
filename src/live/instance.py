@@ -7,12 +7,18 @@
     If V2 has no open trade, that is a full stop. If it has open trades, it goes on managing those whose coin and side hold nothing
     unexplained (stop-loss, signal exit, time limit) and does not touch a coin and side that does: a person decides there.
   * A different account, own records that cannot be read, and a first start on an account that is not empty always stop it fully.
+  * While it runs: the same comparison is made with every new account reading. Something unexplained that two readings in a row show
+    is handled like a limited start: no new trades until a person resumes, and its coin and side are not touched.
+  * One program at a time: the program that works on the trade records says so in RUNNING.json and renews that every cycle. A second
+    program (another start, or close-all doing the work itself) does not begin while that note is fresh.
 Nothing here sends an order.
 """
 from __future__ import annotations
 
 import json
 import os
+import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +29,8 @@ from .safety import OUR_ID
 INSTANCE = "v2"
 MARKER_FILE = "V2_INSTANCE.json"
 BACKUP_FOLDER = "backups"                    # daily copies of the records (backup.py)
+RUN_FILE = "RUNNING.json"                    # which program works on the trade records right now, and when it last said so
+RUN_STALE_S = 180.0                          # a note older than this is from a program that has ended or hangs (a cycle is 20 seconds)
 RECORD_FILES = ("ARMED.json", "demo_exec/exec_legs.json", "demo_exec/exec_journal.json", "demo_exec/exec_book.json")
 TOL = 1e-9
 
@@ -97,6 +105,56 @@ def initialized(state_dir: Path) -> bool:
     except NotOurState:
         return False
     return bool(m and m.get("first_start"))
+
+
+# ====================================================================== one program at a time
+def new_run_token() -> str:
+    return uuid.uuid4().hex[:16]
+
+
+def runner(state_dir: Path) -> dict | None:
+    """The note of the program that works on the trade records: dict(token, role, pid, beat), or None when there is none.
+    A note that cannot be read counts as somebody's, as old as the file is: it is never read as 'nobody'."""
+    p = Path(state_dir) / RUN_FILE
+    try:
+        m = json.loads(p.read_text(encoding="utf-8"))
+        return dict(token=str(m["token"]), role=str(m.get("role") or "unknown"), pid=m.get("pid"), beat=float(m["beat"]))
+    except FileNotFoundError:
+        return None
+    except Exception:  # noqa: BLE001
+        try:
+            return dict(token="", role="unknown", pid=None, beat=p.stat().st_mtime)
+        except OSError:
+            return None
+
+
+def other_runner(state_dir: Path, token: str, now: float | None = None, stale: float = RUN_STALE_S) -> dict | None:
+    """Another program's note that is still fresh (with `age`, its seconds), or None. A clock that was set back makes a note look
+    newer than it is, never older: then this errs toward 'somebody is there'."""
+    m = runner(state_dir)
+    if m is None or m["token"] == token:
+        return None
+    age = (time.time() if now is None else now) - m["beat"]
+    return dict(m, age=max(age, 0.0)) if age < stale else None
+
+
+def mark_running(state_dir: Path, role: str, token: str, now: float | None = None) -> None:
+    """Write or renew this program's note. Written completely before it replaces the old one."""
+    p = Path(state_dir) / RUN_FILE
+    tmp = p.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(dict(instance=INSTANCE, token=token, role=role, pid=os.getpid(), beat=time.time() if now is None else now), f)
+    replace_with_retry(tmp, p)
+
+
+def clear_running(state_dir: Path, token: str) -> None:
+    """Take this program's own note away at its end, so the next one need not wait. Another program's note is never touched."""
+    m = runner(state_dir)
+    if m is not None and m["token"] == token:
+        try:
+            (Path(state_dir) / RUN_FILE).unlink()
+        except OSError:
+            pass
 
 
 # ====================================================================== whose is it?
@@ -201,6 +259,8 @@ class StartupCheck:
     def __init__(self, state_dir: Path):
         self.state_dir = Path(state_dir)
         self.result = StartResult("unreadable", text="waiting for the first account reading")
+        self.midrun = False                                      # True once something unexplained was found while running
+        self._doubt = None                                       # (reading, where) of something unexplained seen in one reading so far
 
     @property
     def passed(self) -> bool:
@@ -228,6 +288,39 @@ class StartupCheck:
             self.result = StartResult("refused", text=f"V2's own records could not be read ({type(e).__name__})", reasons=[type(e).__name__])
         return self.result
 
+    def recheck(self, ex: dict | None) -> StartResult:
+        """While running, after the start was 'ok': the same comparison with a new account reading. The caller gives only readings
+        that are newer than the program's own last order. One reading proves nothing (it is a moment old, and an order of ours may be
+        on its way): the same coins and sides must be unexplained in two different readings in a row. Then the result becomes
+        'limited', exactly as at a start, except that it never becomes a full stop: the executor keeps looking after what it may.
+        Own records that cannot be read right now decide nothing here."""
+        if self.result.status != "ok" or not ex or not ex.get("ok"):
+            return self.result
+        try:
+            ids, qty = own_records(self.state_dir)
+            bad = unattributed(ex, ids, qty)
+            where = unexplained_sides(ex, ids, qty) if bad else set()
+        except Exception:  # noqa: BLE001
+            return self.result
+        if not bad:
+            self._doubt = None
+            return self.result
+        stamp, key = ex.get("read_started"), (None if where is None else frozenset(where))
+        if self._doubt is None or self._doubt[1] != key:
+            self._doubt = (stamp, key)                           # seen once
+            return self.result
+        if stamp is not None and stamp == self._doubt[0]:
+            return self.result                                   # the same reading again is not a second one
+        self.midrun, self._doubt = True, None
+        self.result = self._limited(ex, bad, where)
+        return self.result
+
+    def _limited(self, ex: dict, bad: list, where: set | None) -> StartResult:
+        if where is None:                                        # it cannot be told where: every coin and side is left alone
+            where = set(open_on_record(self.state_dir)) | {k for k, q in ex.get("positions", {}).items() if abs(float(q)) > TOL}
+        text = "the demo account holds things V2 cannot match to its own records (found while running): " + "; ".join(bad[:12])
+        return StartResult("limited", False, text, bad, frozenset(where))
+
     def _decide(self, ex: dict | None) -> StartResult:
         m = claim_state_dir(self.state_dir)
         first = not m.get("first_start")
@@ -251,6 +344,8 @@ class StartupCheck:
         if bad:
             text = "the demo account holds things V2 cannot match to its own records: " + "; ".join(bad[:12])
             where, mine = unexplained_sides(ex, ids, qty), open_on_record(self.state_dir)
+            if self.midrun:                                      # found while running: it stays 'limited' until it is gone
+                return self._limited(ex, bad, where)
             if where is None or not mine:                        # nothing of ours to look after (or it cannot be told where): a full stop
                 return StartResult("refused", False, text, bad)
             return StartResult("limited", False, text, bad, frozenset(where))

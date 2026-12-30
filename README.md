@@ -221,7 +221,8 @@ own recorded quantity through the normal exit (cancel its stop, sell its quantit
 only when the records hold no unfinished trade and none of Version 2's orders is left on Binance. A partial fill or a Binance error is `NOT DONE`: the
 trade stays on record as closing and is tried again. What Version 2 has no record of is never touched, only listed. A coin and side that holds something
 unexplained is not closed by the program either: it is listed for a person to close on the exchange. A running Version 2 does the work itself at its next
-cycle (the command hands it over in `state_v2/CLOSE_ALL.json` and waits); with none running, the command does the work. With `V2_EXECUTION_MODE=off`
+cycle (the command hands it over in `state_v2/CLOSE_ALL.json` and waits); with none running, the command does the work and keeps at it for about ten
+minutes. With `V2_EXECUTION_MODE=off`
 no order can be sent, so the command then only says what is open. `resume --yes` ends a close-all that is not finished. See `tests/test_s1_close_all.py`.
 
 ## Demo order execution (built, OFF by default)
@@ -246,6 +247,16 @@ Once a day the records and the database are copied to `state_v2/backups/<date>/`
 it did not place) blocks all NEW trades until a person resumes. Version 2's own open trades are still managed and closed, except on the coin and side that
 holds the unexplained item: there nothing is sent at all, and only the stop-loss already on Binance protects the trade. With nothing of its own open, or with
 damaged records, the start is refused as before. See `tests/test_s1_limited_start.py`.
+
+**The same check goes on while Version 2 runs.** With every new account reading the account is compared with the records again. Something unexplained
+that two readings in a row show on the same coin and side is handled like a limited start: no new trades until a person resumes, and that coin and
+side are not touched. When it is gone, the freeze ends by itself; the halt waits for a person.
+
+**One program at a time.** The program that works on the trade records says so in `state_v2/RUNNING.json` and renews that every cycle. A second start
+within 3 minutes of such a note stops (`python scripts/run_live.py --take-over` starts anyway, when you know the other program has ended). close-all
+hands its work to a bot that has reported in the last 3 minutes, also when its dashboard does not answer, and never works beside another close-all.
+A bot that finds another program's note written over its own sends nothing more and says so until it is started again.
+See `tests/test_s7_one_program.py`.
 
 **A trade without a stop-loss is watched.** Binance cannot change a stop order, so moving one means: cancel the old stop, then place the new one. For a moment
 (about 2 seconds on the demo) the trade has no stop on Binance. `watch_protection` in `src/live/executor.py` counts that time for every open trade, from the

@@ -38,6 +38,26 @@ Every later start:
 While V2 is stopped by this check, it does not manage its own trades either. Their stop-loss orders stay on Binance, but signal exits and the
 24-hour close do not run until a person has looked.
 
+**While it runs** (`StartupCheck.recheck` in `src/live/instance.py`, tests in `tests/test_s7_one_program.py`). The same comparison is made
+with every new account reading that is newer than V2's own last order. One reading proves nothing. When two different readings in a row
+show the same coin and side holding something V2's records do not explain, the result is the same as a limited start: new trades are
+halted until a person resumes (the halt says "account check"), and that coin and side are not touched; V2's other trades are managed as
+usual. Unlike a start, a running V2 never stops completely for this, and when the unexplained thing is gone the freeze ends by itself
+(the halt does not). Before this, such a finding only caused a reconciliation halt, which clears itself, and the side was still acted on.
+
+**One program at a time** (`RUNNING.json` in the state folder; `mark_running`, `other_runner` in `src/live/instance.py`). The program that
+works on the trade records writes a note (which program, process number, time) and renews it every cycle.
+
+| Who | What it does with the note |
+|---|---|
+| `scripts/run_live.py` at its start | A note younger than 3 minutes from another program: the start stops. `--take-over` starts anyway, for a person who knows the other program has ended |
+| The running bot, every cycle | Renews its note. If another program has written its own note over it, the bot sends no order and writes no trade record any more, and says so until it is started again (its memory is older than the records on disk) |
+| `emergency_stop.py close-all` | A fresh note of a bot: the work is handed to the bot, also when its dashboard does not answer. A fresh note of another close-all: nothing is sent. Otherwise it writes its own note, renews it at every look, and takes it away at its end |
+
+The test for a running program used to be "does something answer on the dashboard port". A bot whose dashboard hung, or that ran on
+another port, was not seen, and close-all then worked on the same records beside it. No process is ever asked whether it is alive
+(on Windows that test can end the process); only the time of the note counts.
+
 ### An entry that was interrupted
 
 If V2 ends, or Binance stops answering, between "entry filled" and "stop-loss confirmed", the entry is looked up by its order id and completed:
@@ -185,7 +205,9 @@ Nothing in the dashboard can send an order: the dashboard only shows the last cl
 * A coin and side that the start-up check froze (it holds something V2 cannot match to its records) is not closed by the program. V2's recorded
   quantity may be wrong there, and selling it could sell somebody else's share. It is listed for a person to close on the exchange.
 * The program that owns the records does the work. A running V2 keeps them in memory, so the command writes `state_v2/CLOSE_ALL.json` and the
-  bot acts at its next cycle. With no V2 running, the command does the work itself. The request ends by itself after 10 minutes.
+  bot acts at its next cycle. With no V2 running, the command does the work itself and keeps looking for about 10 minutes (100 looks;
+  it used to stop after about one minute, before the third retry of an exit that Binance refused). The request ends by itself after 10 minutes.
+* Only one program works on the trade records at a time: see "One program at a time" in section 2.
 * With `V2_EXECUTION_MODE=off` no order can be sent. The command then only says what is open.
 * Not done yet: a run against the real demo account. That needs separate approval.
 
