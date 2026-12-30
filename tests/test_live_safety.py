@@ -335,7 +335,10 @@ def test_the_safety_module_cannot_send_anything():
     src = inspect.getsource(sf)
     for bad in ("httpx", "requests", "ccxt", "socket", "urllib", ".post(", "POST"):
         assert bad not in src
-    assert "order-sending" in (ROOT / "scripts" / "emergency_stop.py").read_text() or "cannot send orders" in (ROOT / "scripts" / "emergency_stop.py").read_text()
+    for name in ("scripts/emergency_stop.py", "src/live/close_all.py"):          # close-all has no order code of its own: it uses the executor and its gates
+        text = (ROOT / name).read_text(encoding="utf-8")
+        for bad in ("httpx", "requests.", ".post(", ".request(", "POST", "DELETE", "/fapi/v1/order", "OrderClient"):
+            assert bad not in text, f"{name}: {bad}"
 
 
 # ---------------------------------------------------------------- multi-asset account: only the USDT settlement balance counts

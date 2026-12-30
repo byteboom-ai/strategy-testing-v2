@@ -205,8 +205,17 @@ restarts and is cleared by `python scripts/emergency_stop.py resume --yes`. Two 
 a reconciliation halt (3 clean comparisons in a row, at least 2 minutes after the halt) and a connection halt (the account
 reachable again for 2 minutes). The daily loss baseline is kept by every resume, also a manual one: only `resume --yes --reset-loss-baseline` drops it, and that is recorded. Every other halt needs a person. Automatic halts: daily loss >= 2% of futures equity
 (`daily_loss_limit` in `config/v2.toml`), free margin < 5%, demo futures account (balance, positions, orders) unreadable > 10 min, whatever the spot account says, repeated order errors, or a reconciliation finding that needs
-a human. `emergency_stop.py halt|status|resume|flatten-plan` works even if the dashboard hangs. This version sends no orders, so
-`flatten-plan` only lists what a close-everything would need.
+a human. `emergency_stop.py halt|status|resume|flatten-plan|close-all` works even if the dashboard hangs. `flatten-plan` sends nothing: it only
+lists what a close-everything would need.
+
+**close-all** (`python scripts/emergency_stop.py close-all`, code in `src/live/close_all.py`) closes every open trade of Version 2 on the demo account.
+It shows what it will do and asks you to type `CLOSE ALL`. Then, in this order: new trades are halted (and stay halted); each trade is closed for its
+own recorded quantity through the normal exit (cancel its stop, sell its quantity, check Binance, record); the account is read again. `DONE` is printed
+only when the records hold no unfinished trade and none of Version 2's orders is left on Binance. A partial fill or a Binance error is `NOT DONE`: the
+trade stays on record as closing and is tried again. What Version 2 has no record of is never touched, only listed. A coin and side that holds something
+unexplained is not closed by the program either: it is listed for a person to close on the exchange. A running Version 2 does the work itself at its next
+cycle (the command hands it over in `state_v2/CLOSE_ALL.json` and waits); with none running, the command does the work. With `V2_EXECUTION_MODE=off`
+no order can be sent, so the command then only says what is open. `resume --yes` ends a close-all that is not finished. See `tests/test_s1_close_all.py`.
 
 ## Demo order execution (built, OFF by default)
 `src/live/orders.py` (the only code that can send an order; strict validation), `src/live/executor.py` (entry -> stop-loss from the real fill ->
@@ -239,7 +248,7 @@ does show, never for more, and Binance refusing that stop closes the trade at ma
 or a stop that was sent and never confirmed), no order is sent and the alert repeats with the time. A time of 10 seconds or more is written into the safety
 events. See `tests/test_s1_stop_watch.py`.
 
-Emergency stop: `python scripts/emergency_stop.py halt|status|resume --yes|flatten-plan`.
+Emergency stop: `python scripts/emergency_stop.py halt|status|resume --yes|flatten-plan|close-all`.
 
 ## Strategy results panel (display only)
 The dashboard has a "Strategy results" table: per strategy closed trades, win rate, net P&L after fees and funding, average per trade, open trades,

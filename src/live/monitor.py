@@ -148,6 +148,7 @@ class Monitor:
             self.book.step(now, sigs, px, c1h, prices_ok=ok)
             if self.executor is not None:
                 self._executor_cycle(now, sigs, px, ok)
+            self._close_all_tick(now)
             if self.dryrun is not None:           # same decisions, separate book: journals the orders that would be sent
                 self._safety_tick()
                 dsigs = sigs
@@ -273,6 +274,32 @@ class Monitor:
             if self.safety is not None:
                 self.safety.halt(f"executor error ({type(e).__name__})", "system")
 
+    def _close_all_tick(self, now) -> None:
+        """A person's close-all request (scripts/emergency_stop.py close-all), handled by the program that owns the trade records, after the
+        regular work of this cycle. New trades are halted first, whatever else turns out to be possible. Without a request: one small
+        file is looked for and nothing else happens."""
+        from . import close_all as ca
+
+        req = ca.active(self.s.state_dir)
+        if req is None:
+            return
+        try:
+            ca.halt(self.safety)
+            ex, st = self.executor, self.startup
+            if ex is None:
+                rep = ca.blocked(f"execution mode is '{self.s.execution_mode}', or Version 2 is not armed and has no open trade on record, so no order can be sent",
+                                 self._unmanaged, now)
+            elif st is not None and not st.manages:
+                rep = ca.blocked("the start-up check allows no orders: " + st.result.text[:300], now=now)
+            else:
+                ca.step(ex, self.safety, now, self._demo_prices(), carry_on=False)
+                rep = ca.survey(ex, ((self.demo.state() if self.demo is not None else None) or {}).get("exchange"), now)
+            ca.answer(self.s.state_dir, req, rep, now)
+        except Exception as e:  # noqa: BLE001  (shown in the request, tried again next cycle, never kills the loop)
+            log.exception("close-all failed")
+            ca.answer(self.s.state_dir, req, dict(ca.blocked(f"the program failed while closing ({type(e).__name__}); it tries again at the next cycle", now=now),
+                                                  status="working"), now)
+
     def _manage_tick(self) -> None:
         """Phase 3 tracking and triggers. LOG ONLY, and LAST in the cycle: the safety checks, reconciliation, stop handling and trading of
         this cycle are already done. Whatever goes wrong in here is shown and the loop goes on: it never halts trading, never changes a
@@ -392,6 +419,17 @@ class Monitor:
                              eligibility="; ".join(elig), exits_paused=paused, paper=("paper (simulated, no orders): " + ", ".join(paper)) if paper else ""))
         return rows
 
+    def _close_all_row(self) -> list[dict]:
+        """The last close-all request of the past day, if there is one."""
+        from . import close_all as ca
+
+        req = ca.read(self.s.state_dir)
+        if req is None or req["status"] == "withdrawn" or (self.clock() - pd.Timestamp(req["requested_at"])) > pd.Timedelta(hours=24):
+            return []
+        text = (req.get("report") or {}).get("text") or "asked for; the program acts at its next cycle"
+        status = "connected" if req["status"] == "done" else "partial" if req["status"] in ca.ACTIVE else "blocked"
+        return [dict(name="Close-all", status=status, detail=f"asked for at {req['requested_at'][:19]} UTC. {text}"[:400])]
+
     def _connections(self) -> list[dict]:
         f, s = self.feed, self.s
         age = f.price_age_seconds()
@@ -430,6 +468,7 @@ class Monitor:
                                      f"no open trade is without a stop-loss ({p['open_trades']} open). " if p["open_trades"] else "no open trades. ") + history))
         if self.executor is not None and load_arm(s.state_dir) is None:
             rows.append(dict(name="Arming", status="partial", detail="NOT ARMED: no new trades. Open trades are still managed and closed"))
+        rows += self._close_all_row()
         if self.safety is not None:
             h = self.safety.halted()
             rec = self.last_reconcile

@@ -148,15 +148,24 @@ Only prices from after the entry fill. The bot looks at the stop in three ways:
 * Limit: a paper trade has no order on Binance. If its price touches the stop and comes back between two price readings, or while the program is
   off, in the rest of the entry hour, the paper book does not see it.
 
-## 9. Close Everything - PLANNED
+## 9. Close Everything - BUILT as a command, tested on the fake exchange only
 
-A dashboard action for a later phase. Nothing in the dashboard can send an order today.
+`python scripts/emergency_stop.py close-all`; code in `src/live/close_all.py`; tests in `tests/test_s1_close_all.py`. It is a command-line action.
+Nothing in the dashboard can send an order: the dashboard only shows the last close-all and its result (row "Close-all").
 
-* The user must confirm explicitly, for example by typing a word.
-* It halts new entries first.
-* It closes only the quantities in V2's own records and cancels only V2's own order ids. The existing `flatten-plan` command lists the whole account, so it cannot be used as the list.
-* It reads the account again and shows what is really left. "Done" appears only when V2's part is zero.
+* The user must confirm explicitly by typing `CLOSE ALL`. Without those words nothing is halted and nothing is sent.
+* It halts new entries first. The halt stays until a person resumes.
+* It closes only the quantities in V2's own records and cancels only V2's own order ids, through the executor's normal exit and its gates. The
+  `flatten-plan` command lists the whole account, so it is not used as the list.
+* It reads the account again and shows what is really left. "DONE" appears only when V2's records hold no unfinished trade and none of V2's
+  orders is on Binance. A partial fill or a Binance error is "NOT DONE"; the trade stays on record as closing and is tried again.
 * Anything that is not V2's is shown and left alone.
+* A coin and side that the start-up check froze (it holds something V2 cannot match to its records) is not closed by the program. V2's recorded
+  quantity may be wrong there, and selling it could sell somebody else's share. It is listed for a person to close on the exchange.
+* The program that owns the records does the work. A running V2 keeps them in memory, so the command writes `state_v2/CLOSE_ALL.json` and the
+  bot acts at its next cycle. With no V2 running, the command does the work itself. The request ends by itself after 10 minutes.
+* With `V2_EXECUTION_MODE=off` no order can be sent. The command then only says what is open.
+* Not done yet: a run against the real demo account. That needs separate approval.
 
 What Phase 0 prepared: V2 order ids, V2-only records, and the function that separates "ours" from "not ours" (`src/live/instance.py`).
 

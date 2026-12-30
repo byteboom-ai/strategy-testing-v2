@@ -204,6 +204,7 @@ def exit_text(reason: str, hold: float | None, closed_by: str = "", max_hold: fl
          "protection_failed": "The stop-loss could not be placed, so the bot closed at once instead of holding an unprotected trade.",
          "unexplained": "It was gone from Binance and none of our orders explains (all of) it, so only the proven part is counted.",
          "ai": "The AI advisor decided to exit and Python's checks allowed it.",
+         "manual": "A person closed it with the close-all command.",
          "hold_end": "It had been allowed to stay past the normal holding limit and that extension ended.",
          "time": f"The {max_hold:g}-hour holding limit closed it." if max_hold else "The holding limit closed it."}.get(reason, f"Closed: {reason or 'reason not recorded'}.")
     if offline:

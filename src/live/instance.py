@@ -113,9 +113,9 @@ def _load(p: Path, default):
                           f"{BACKUP_FOLDER}/ of the state folder") from e
 
 
-def own_records(state_dir: Path) -> tuple[set, dict]:
+def own_records(state_dir: Path, folder: Path | None = None) -> tuple[set, dict]:
     """(every client id V2 has recorded, {(symbol, side): quantity V2 may hold}) from the executor's files."""
-    folder = Path(state_dir) / "demo_exec"
+    folder = Path(folder) if folder is not None else Path(state_dir) / "demo_exec"
     legs = _load(folder / "exec_legs.json", {}).get("legs", {})
     journal = {r.get("client_id"): r for r in _load(folder / "exec_journal.json", {}).get("records", [])}
     ids, qty = set(journal), {}

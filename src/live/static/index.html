@@ -100,7 +100,7 @@ const price = v => v == null ? "n/a" : v >= 100 ? nf(v, 2) : v.toLocaleString("e
 const cls = v => v == null || v === 0 ? "" : v > 0 ? "up" : "down";
 const when = iso => iso ? new Date(iso).toLocaleString("en-GB", {day:"2-digit", month:"short", hour:"2-digit", minute:"2-digit"}) : "n/a";
 const dur = hrs => { if (hrs == null) return "n/a"; const m = Math.max(0, Math.floor(hrs * 60)), d = Math.floor(m / 1440), x = Math.floor(m % 1440 / 60); return d ? d + "d " + x + "h" : x + "h " + String(m % 60).padStart(2, "0") + "m"; };
-const REASON = {time:"24h limit", sl:"Stop-loss", signal:"Signal off", protection_failed:"Protection failed", unexplained:"Not explained"};
+const REASON = {time:"24h limit", sl:"Stop-loss", signal:"Signal off", protection_failed:"Protection failed", unexplained:"Not explained", manual:"Closed by a person"};
 const why = r => REASON[r] || r || "Unknown";
 const short = n => n.replace(" (cross-sectional momentum)", "");
 const side = s => h("span", "tag", s === "long" ? "Long" : "Short");
