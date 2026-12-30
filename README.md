@@ -308,6 +308,11 @@ moving the stop, signal exit, a fired stop, a refused stop, and close-all. All o
 
 Emergency stop: `python scripts/emergency_stop.py halt|status|resume --yes|flatten-plan|close-all`.
 
+Real Claude, first contact: `python scripts/ai_connection_test.py` shows one example question and the most it can cost, and sends nothing.
+`--send` (and the typed words `ASK CLAUDE`) sends that one question, about an invented trade, and reports tokens, answer time, cost and whether
+the answer passes the bot's checks. No Binance connection, no file written, `[ai] mode` unchanged. It needs `V2_ANTHROPIC_AUTH_TOKEN` or
+`V2_ANTHROPIC_API_KEY` in `.env.v2`.
+
 **The AI is off, and is measured before anything is raised.** `config/v2.toml` ships with `[ai] mode = "off"`, `execute = false` and
 `[hold] extension_enabled = false`. `python scripts/ai_usage_report.py` is a read-only report from `state_v2/decisions.jsonl`: tokens in and out,
 answer times, cost per question and per day against the daily budget, questions per trade per day against their limits, and what went wrong. It sends no

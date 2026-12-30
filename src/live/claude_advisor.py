@@ -163,8 +163,7 @@ class RealAdvisor:
 
     def estimate(self, request: dict) -> float:
         """The most this question can cost, worked out BEFORE it is sent: a high guess of the input, and the full output allowance."""
-        chars = len(SYSTEM) + len(question(request)) + (len(json.dumps(SCHEMA)) if self.cfg.structured_output else 0)
-        return self.cost_of(int(chars / CHARS_PER_TOKEN) + 200, self.cfg.max_output_tokens)
+        return worst_case(self.cfg, request)
 
     # ------------------------------------------------------------------ one question
     def ask(self, request: dict) -> dict:
@@ -208,6 +207,13 @@ class RealAdvisor:
         return dict(base, text=text, status="ok")
 
 
+def worst_case(cfg: AIConfig, request: dict) -> float:
+    """The most one question can cost in USD, from the settings alone (no credential, no client, nothing sent)."""
+    chars = len(SYSTEM) + len(question(request)) + (len(json.dumps(SCHEMA)) if cfg.structured_output else 0)
+    tokens_in = int(chars / CHARS_PER_TOKEN) + 200
+    return round((tokens_in * cfg.price_in_per_mtok + cfg.max_output_tokens * cfg.price_out_per_mtok) / 1_000_000, 6)
+
+
 class _Paid(AdvisorFailure):
     """A failure AFTER the provider answered: the tokens were used and are charged. advisor.py reads `paid`."""
 
@@ -216,9 +222,10 @@ class _Paid(AdvisorFailure):
         self.paid = paid
 
 
-def build(settings) -> RealAdvisor:
-    """The real advisor from the settings, or ValueError with the reason (names only). Never a fallback to anything else."""
+def build(settings, cfg: AIConfig | None = None) -> RealAdvisor:
+    """The real advisor from the settings, or ValueError with the reason (names only). Never a fallback to anything else.
+    cfg: the [ai] settings to use in place of the file's (scripts/ai_connection_test.py asks one question while the file says "off")."""
     problem = settings.ai_problem()
     if problem:
         raise ValueError(problem)
-    return RealAdvisor(settings.ai, **settings.ai_credentials())
+    return RealAdvisor(cfg or settings.ai, **settings.ai_credentials())

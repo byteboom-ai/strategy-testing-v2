@@ -642,6 +642,12 @@ Each step is a config change and a restart. Go on only when the step before look
 `python scripts/emergency_stop.py halt`.
 
 1. **Credential.** Put the token into `.env.v2` as `V2_ANTHROPIC_AUTH_TOKEN=...` (never into chat, code or config).
+   **Then one question, without trading:** `python scripts/ai_connection_test.py` shows what would be sent and the most it can
+   cost, and sends nothing. With `--send` and the typed words `ASK CLAUDE` it sends exactly one question about an invented trade
+   and reports whether the credential and the question were accepted, the tokens, the answer time, the cost, and whether the
+   answer passes the bot's checks. It has no connection to Binance, writes no file, charges no budget and leaves `[ai] mode`
+   as it is. It answers "does real Claude work with this bot at all" before execution is switched on for the next steps.
+   Tests: `tests/test_s8_ai_connection_test.py` (fake provider; the script has not been run against the real service).
 2. **Mock, records only.** `[ai] mode = "mock"`, `execute = false`. Start the bot. Expect `decisions.jsonl` lines with
    `"mode": "mock"` and "recorded only". This checks the machinery at no cost.
 3. **Real, records only.** `mode = "real"`, `execute = false`. Start. The start message must say "REAL Claude ... is ON" and
