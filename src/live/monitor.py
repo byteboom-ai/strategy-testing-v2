@@ -220,12 +220,24 @@ class Monitor:
         return self.demo_market.prices if self.demo_market is not None else VenuePrices(DEMO)
 
     def _startup_ok(self) -> bool:
-        """The account check of this start. Not passed (or not answered yet) = no executor work of any kind, so nothing is sent."""
-        if self.startup is None or self.startup.passed:
+        """The account check of this start. Not answered yet, or refused = no executor work of any kind, so nothing is sent.
+        'limited' (things on the account that V2 cannot match to its records, while it has open trades): the executor works, opens nothing,
+        and does not touch the coins and sides concerned. New trades are halted until a person resumes."""
+        st, ex = self.startup, self.executor
+        if st is None or st.passed:
+            if ex is not None:
+                ex.entry_block, ex.frozen_sides = "", set()
             return True
-        d = self.demo.state() if self.demo is not None else None
-        self.startup.check((d or {}).get("exchange"))
-        return self.startup.passed
+        e = ((self.demo.state() if self.demo is not None else None) or {}).get("exchange")
+        if st.result.status != "limited" or (e and e.get("ok") and (ex is None or ex.reading_is_current(e))):
+            st.check(e)                                # (a reading older than our own last order would show a closed trade as unexplained)
+        if ex is not None:
+            limited = st.result.status == "limited"
+            ex.entry_block = "the start-up check found things on the account that V2 cannot match to its records" if limited else ""
+            ex.frozen_sides = set(st.result.frozen) if limited else set()
+            if limited and self.safety is not None:
+                self.safety.halt("start-up check: " + st.result.text[:260], "startup")      # (a no-op when a halt exists already)
+        return st.manages
 
     def _executor_cycle(self, now, sigs, signal_px, ok) -> None:
         """Real demo execution. Order: start-up check -> settle unfinished orders -> safety checks -> reconcile with the exchange -> trade.
@@ -596,5 +608,5 @@ class Monitor:
             strategies=self._strategy_rows(now), skipped=[dict(n=5, name="News trading", reason="no suitable data source")],
             open_trades=open_rows, recent_trades=recent, desk=self._desk_view(now, px), prices=dict(px),
             min_hold=self.cfg.min_hold_hours, max_hold=self.cfg.max_hold_hours, poll_seconds=self.s.poll_seconds,
-            error=self.last_cycle_error or (self.startup.view()["detail"] if self.startup is not None and self.startup.result.status == "refused" else ""),
+            error=self.last_cycle_error or (self.startup.view()["detail"] if self.startup is not None and self.startup.result.status in ("refused", "limited") else ""),
         )

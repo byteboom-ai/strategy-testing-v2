@@ -3,7 +3,10 @@
   * State folder: V2 only writes into a folder that carries its own marker file (V2_INSTANCE.json). A folder with files but no
     marker (for example Version 1's state/) is refused.
   * First start ever: the demo account must be empty. The result is saved in the marker, so it is never asked again.
-  * Every later start: V2's own positions and orders are expected. Anything it cannot match to its own records stops it.
+  * Every later start: V2's own positions and orders are expected. Anything it cannot match to its own records blocks every new trade.
+    If V2 has no open trade, that is a full stop. If it has open trades, it goes on managing those whose coin and side hold nothing
+    unexplained (stop-loss, signal exit, time limit) and does not touch a coin and side that does: a person decides there.
+  * A different account, own records that cannot be read, and a first start on an account that is not empty always stop it fully.
 Nothing here sends an order.
 """
 from __future__ import annotations
@@ -156,17 +159,44 @@ def unattributed(ex: dict, ids: set, qty: dict) -> list[str]:
     return out
 
 
+SIDES = ("LONG", "SHORT")
+
+
+def unexplained_sides(ex: dict, ids: set, qty: dict) -> set | None:
+    """The (symbol, side) pairs that hold something V2's records do not explain. An unknown order counts for the side it names, or for
+    both sides of its coin when it names none. None = it cannot be told where (an order without a symbol)."""
+    out = {(s, side) for (s, side), q in ex.get("positions", {}).items() if float(q) > qty.get((s, side), 0.0) + TOL}
+    for rows, name in ((ex.get("algo", []), "clientAlgoId"), (ex.get("open_orders", []), "clientOrderId")):
+        for a in rows:
+            cid = a.get(name) or ""
+            if OUR_ID.match(cid) and cid in ids:
+                continue
+            if not a.get("symbol"):
+                return None
+            out |= {(a["symbol"], p) for p in ((a.get("positionSide"),) if a.get("positionSide") in SIDES else SIDES)}
+    return out
+
+
+def open_on_record(state_dir: Path) -> set:
+    """The (symbol, side) pairs on which V2's records hold a trade that is not finished."""
+    legs = _load(Path(state_dir) / "demo_exec" / "exec_legs.json", {}).get("legs", {})
+    return {(g.get("symbol"), g.get("pside")) for g in legs.values() if g.get("state") in ("OPEN", "CLOSING", "PLANNED", "UNKNOWN")}
+
+
 # ====================================================================== the check
 @dataclass
 class StartResult:
-    status: str                       # "ok" | "refused" | "unreadable" (nothing decided yet: ask again)
+    status: str                       # "ok" | "limited" (no new trades; see frozen) | "refused" | "unreadable" (nothing decided yet: ask again)
     first: bool = False
     text: str = ""
     reasons: list = field(default_factory=list)
+    frozen: frozenset = frozenset()   # "limited": the (symbol, side) pairs V2 does not touch
 
 
 class StartupCheck:
-    """Asked until it answers 'ok' once. Until then the executor is not run at all, so no order of any kind can be sent."""
+    """Asked until it answers 'ok' or 'refused'. Before the first answer, and after 'refused', the executor is not run at all, so no order of
+    any kind can be sent. 'limited' is looked at again with every new account reading: it becomes 'ok' once nothing unexplained is left
+    (the halt it caused still needs a person), and 'refused' when V2's own trades are gone and the unexplained things are not."""
 
     def __init__(self, state_dir: Path):
         self.state_dir = Path(state_dir)
@@ -176,12 +206,22 @@ class StartupCheck:
     def passed(self) -> bool:
         return self.result.status == "ok"
 
+    @property
+    def manages(self) -> bool:
+        """May the executor work at all (manage and close V2's own trades)?"""
+        return self.result.status in ("ok", "limited")
+
     def check(self, ex: dict | None) -> StartResult:
         """`ex` = one reading of the demo account: positions, algo, open_orders, ok, account (one-way fingerprint or None)."""
         if self.result.status in ("ok", "refused"):              # decided for this run; after a refusal a person looks and restarts
             return self.result
+        was = self.result
         try:
             self.result = self._decide(ex)
+            if was.status == "limited" and self.result.status == "unreadable":
+                self.result = was                                # one failed reading changes nothing that was already found
+            elif was.status == "limited" and self.result.status == "ok":
+                self.result.text = "the things V2 could not match to its records are gone; new trades stay halted until a person resumes"
         except NotOurState as e:
             self.result = StartResult("refused", text=str(e), reasons=[str(e)])
         except Exception as e:  # noqa: BLE001   (own records unreadable: never guess)
@@ -209,11 +249,20 @@ class StartupCheck:
             return StartResult("refused", False, "these API keys belong to a different demo account than the one V2 was started on", ["account changed"])
         bad = unattributed(ex, ids, qty)
         if bad:
-            return StartResult("refused", False, "the demo account holds things V2 cannot match to its own records: " + "; ".join(bad[:12]), bad)
+            text = "the demo account holds things V2 cannot match to its own records: " + "; ".join(bad[:12])
+            where, mine = unexplained_sides(ex, ids, qty), open_on_record(self.state_dir)
+            if where is None or not mine:                        # nothing of ours to look after (or it cannot be told where): a full stop
+                return StartResult("refused", False, text, bad)
+            return StartResult("limited", False, text, bad, frozenset(where))
         n = sum(1 for q in ex.get("positions", {}).values() if abs(float(q)) > TOL)
         return StartResult("ok", False, f"restart: every position ({n}) and order on the account matches V2's records")
 
     def view(self) -> dict:
         r = self.result
-        return dict(status={"ok": "connected", "refused": "blocked"}.get(r.status, "not_checked"),
-                    detail=("STOPPED, no orders of any kind: " if r.status == "refused" else "") + r.text[:400])
+        lead = ""
+        if r.status == "refused":
+            lead = "STOPPED, no orders of any kind: "
+        elif r.status == "limited":
+            lead = ("NO NEW TRADES. V2 still manages its own trades, except on " + ", ".join(f"{s} {p}" for s, p in sorted(r.frozen))
+                    + " (not touched: a person decides there). Reason: ")
+        return dict(status={"ok": "connected", "refused": "blocked", "limited": "partial"}.get(r.status, "not_checked"), detail=lead + r.text[:400])

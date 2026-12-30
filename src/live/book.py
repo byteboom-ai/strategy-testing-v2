@@ -76,6 +76,7 @@ class Book:
         self.last_exit_slot: dict[str, str] = {}   # "sid:COIN" -> hour slot of the last non-signal exit
         self.started_at: str | None = None
         self.hold_policy = None                    # extension.HoldPolicy or None. It can only postpone the time limit, nothing else
+        self.frozen = None                         # function(position) -> True: this trade is not to be touched now (see executor.frozen_sides)
         self.load()
 
     # ------------------------------------------------------------------ persistence
@@ -156,7 +157,7 @@ class Book:
     def close_by_decision(self, key: str, now: pd.Timestamp, price: float | None, reason: str) -> bool:
         """Close ONE position because a checked decision says so (Phase 6: an EXIT decision that Python checked, reason "ai"). The same path as every other
         exit: the broker is told and sells that trade's own quantity. Re-entry follows the rule for stop-loss and time exits."""
-        if key not in self.positions:
+        if key not in self.positions or self._is_frozen(self.positions[key]):
             return False
         self._close(key, pd.Timestamp(now), float(price) if price is not None else None, reason)
         self.save()
@@ -268,7 +269,16 @@ class Book:
         latest = direction(sg.table, coin, sg.signal_time)
         return sg.signal_time > opened and direction(sg.table, coin, opened) == pos["dir"] and latest is not None and latest != pos["dir"]
 
+    def _is_frozen(self, pos) -> bool:
+        try:
+            return self.frozen is not None and bool(self.frozen(pos))
+        except Exception:  # noqa: BLE001  (it cannot be told: do not touch it)
+            log.exception("frozen check failed for %s", pos.get("key"))
+            return True
+
     def _exit_reason(self, pos, now, signal_off: bool, price, c1h, prices_ok) -> tuple[str | None, float | None]:
+        if self._is_frozen(pos):                             # no exit decision of any kind: its stop-loss on the exchange stays as it is
+            return None, None
         et = _ts(pos["entry_time"])
         held = (now - et).total_seconds() / 3600
         dr = pos["dir"]

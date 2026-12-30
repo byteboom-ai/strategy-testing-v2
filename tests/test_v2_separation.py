@@ -273,12 +273,16 @@ def test_no_stop_is_placed_for_an_interrupted_entry_whose_position_is_gone(tmp_p
     (lambda e: e["algo"].append(dict(clientAlgoId=None, symbol="BTCUSDT")), "(no id)"),
     (lambda e: e["algo"].append(dict(clientAlgoId="S-3-BTC-L-26122805-V2", symbol="BTCUSDT")), "not in its records"),
     (lambda e: e["open_orders"].append(dict(clientOrderId="web_x", symbol="BTCUSDT")), "not created by V2")])
-def test_restart_stops_on_anything_it_cannot_attribute(tmp_path, change, word):
+def test_restart_opens_nothing_when_it_cannot_attribute_something(tmp_path, change, word):
+    """With an open trade of its own: no new trades, and that coin and side are not touched (tests/test_s1_limited_start.py). Without one: a full stop."""
     ex, fx, g = v2_state(tmp_path)
     e = reading(fx)
     change(e)
     r = inst.StartupCheck(tmp_path / "state").check(e)
-    assert r.status == "refused" and word in r.text and len(r.reasons) == 1
+    assert r.status == "limited" and word in r.text and len(r.reasons) == 1 and r.frozen
+    ex.legs.clear(), ex._save()
+    r = inst.StartupCheck(tmp_path / "state").check(e)
+    assert r.status == "refused" and word in r.text and not r.frozen
 
 
 def test_restart_stops_when_the_keys_belong_to_another_account_or_the_records_are_damaged(tmp_path):

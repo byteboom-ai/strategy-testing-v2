@@ -7,7 +7,8 @@ V2_ANTHROPIC_API_KEY in .env.v2). Real mode without a credential stops the start
     python scripts/run_live.py --once          # one cycle, print a short text summary, exit (no server)
 
 Settings: config/v2.toml, the git-ignored .env.v2 (see .env.v2.example) or V2_... environment variables.
-The first start ever needs an EMPTY demo account. Later starts need every position and order to match V2's own records.
+The first start ever needs an EMPTY demo account. Later starts need every position and order to match V2's own records: if not, no new
+trade is opened; with open trades of its own Version 2 keeps managing those on the coins and sides that do match, otherwise it stops.
 """
 import argparse
 import logging
@@ -149,6 +150,10 @@ def main() -> int:
         if r.status == "refused":
             print("STOPPED. Nothing was sent. Look at the demo account, fix the cause, then start again.")
             return 2
+        if r.status == "limited":
+            print("LIMITED START: no new trades. Version 2 goes on managing its own open trades (stop-loss, signal exit, time limit), except on: "
+                  + ", ".join(f"{sym} {side}" for sym, side in sorted(r.frozen)) + ".\nThose are not touched: look at the demo account. "
+                  "When the cause is gone, clear the halt with: python scripts/emergency_stop.py resume --yes")
     if s.execution_mode in ("dryrun", "demo"):
         from src.config import ExecConfig
         from src.live.demo import DemoClient

@@ -4,7 +4,7 @@ No orders are sent from here. A HALT only stops NEW entries (exits, stop-losses 
 one file (state_v2/HALT.json) that is re-read every cycle, so:  the command-line tool works even if the dashboard hangs, a halt
 survives restarts, and only a deliberate `resume` command clears it (the day's loss baseline is kept; dropping it is a separate option). Two exceptions clear themselves once the problem is gone:
 a reconciliation halt (after several clean comparisons in a row) and a connection halt (after the account has been reachable
-again for a while). Loss-limit, margin, order-error, unknown-order, exit-failed, system and manual halts always need a person.
+again for a while). Loss-limit, margin, order-error, unknown-order, exit-failed, start-up, system and manual halts always need a person.
 
 Automatic halts: daily loss >= limit (default 2% of futures equity), reconciliation finding that needs a human, repeated order
 errors, the demo FUTURES account unreadable for too long (a working spot connection does not count), free margin too low.

@@ -198,6 +198,8 @@ class DemoExecutor:
         self._backup_day = None
         self.last_write = 0.0                      # when the last order change was sent (wall clock)
         self.signal_prices = None                  # production prices, ONLY to compare with the demo price before an entry
+        self.entry_block = ""                      # why no new trade may be opened now (the start-up check); "" = no such reason
+        self.frozen_sides: set = set()             # (symbol, side) pairs that hold something unexplained: nothing is sent or decided there
         self._load()
         self.db = TradeDB(self.folder / DB_FILE, self.state_dir)  # permanent copy for reading and sharing; never read by the bot
         self._check_journal()
@@ -210,6 +212,7 @@ class DemoExecutor:
         capital = arm.capital_per_strategy if arm else 0.0
         # the execution book always waits for FRESH signals (decision: no entry for signals that were already on at start)
         self.book = Book(cfg, self.folder / f"{name}_book.json", capital, enter_existing=False, broker=_Hooks(self))
+        self.book.frozen = lambda p: (f"{p['coin']}USDT", "LONG" if p["dir"] > 0 else "SHORT") in self.frozen_sides
 
     # ------------------------------------------------------------------ persistence
     def _load(self) -> None:
@@ -253,12 +256,26 @@ class DemoExecutor:
     def gate(self, kind: str, params: dict) -> None:
         if not initialized(self.state_dir):
             raise ExecutionDisabled("the first-start account check has not passed")
+        if kind == "entry" and self.entry_block:
+            raise ExecutionDisabled(self.entry_block)
+        if self._frozen_request(kind, params):
+            raise ExecutionDisabled(f"{params.get('symbol')}: this coin and side hold something V2 cannot match to its records; nothing is sent there")
         arm = load_arm(self.state_dir)
         why = "not armed" if arm is None else "" if params.get("symbol") in arm.symbols else f"{params.get('symbol')} is not an armed symbol"
         if why and (kind == "entry" or not self._for_recorded_trade(kind, params)):
             raise ExecutionDisabled(why)
         if kind == "entry" and self.safety is not None and self.safety.halted():
             raise ExecutionDisabled("trading is halted: no new entries")
+
+    def _frozen(self, leg) -> bool:
+        return (leg["symbol"], leg["pside"]) in self.frozen_sides
+
+    def _frozen_request(self, kind: str, params: dict) -> bool:
+        sym = params.get("symbol")
+        if kind != "cancel":
+            return (sym, params.get("positionSide")) in self.frozen_sides
+        own = [g for g in self.legs.values() if params.get("clientAlgoId") in (g["ids"]["S"], *(g.get("old_ids") or []))]
+        return any(self._frozen(g) for g in own) if own else any(s == sym for s, _ in self.frozen_sides)
 
     def _for_recorded_trade(self, kind: str, params: dict) -> bool:
         """Is this exit, stop-loss or cancel for something in our own records? (Every id is written to disk before it is sent.)"""
@@ -474,6 +491,8 @@ class DemoExecutor:
     def _plan(self, p, sym) -> dict:
         arm = load_arm(self.state_dir)
         r, checks, blocked = self.rules.get(sym), {}, []
+        if self.entry_block:
+            return dict(blocked=[self.entry_block], checks={})
         if arm is None:
             return dict(blocked=["not armed"], checks={})
         if sym not in arm.symbols:
@@ -779,6 +798,9 @@ class DemoExecutor:
         leg = self.legs.get(rec["key"])
         if not leg or leg["state"] in ("CLOSED", "NOT_PLACED", "UNKNOWN"):
             return
+        if self._frozen(leg):                                                # (the book does not decide an exit there; this is the second lock)
+            log.error("%s: not closed, its coin and side hold something unexplained", leg["key"])
+            return
         leg.update(state="CLOSING", book_reason=rec["reason"], exit_ref=rec.get("exit_price"))      # exit_ref: the price the decision was made at
         self._save()
         self._exit_leg(leg, now)
@@ -1078,7 +1100,7 @@ class DemoExecutor:
         (the current demo price). -> 'replaced' | 'refused' (nothing was touched) | 'kept_old' (the old stop is still the active one) |
         'stopped' (the old stop fired) | 'closed' / 'closing' (no new stop possible: the trade was closed) | 'unsure' (alert, nothing sent)."""
         leg = self.legs.get(key)
-        if (leg is None or leg["state"] != "OPEN" or leg.get("replacing") or (leg.get("restoring") or {}).get("S") or leg.get("doubt_since")
+        if (leg is None or self._frozen(leg) or leg["state"] != "OPEN" or leg.get("replacing") or (leg.get("restoring") or {}).get("S") or leg.get("doubt_since")
                 or leg["protect"].get("S") != "NEW" or not leg.get("sl_price")):
             return "refused"
         d = leg["dir"]
@@ -1209,7 +1231,7 @@ class DemoExecutor:
 
     def resume_replacements(self, now) -> None:
         """A replacement that was interrupted (program ended, Binance did not answer) is carried on from what is on disk. Every cycle and at start."""
-        for leg in [g for g in list(self.legs.values()) if g.get("replacing") and g["state"] == "OPEN"]:
+        for leg in [g for g in list(self.legs.values()) if g.get("replacing") and g["state"] == "OPEN" and not self._frozen(g)]:
             self._resume_replace(leg, now)
 
     def _resume_replace(self, leg, now) -> str:
@@ -1228,9 +1250,9 @@ class DemoExecutor:
         """Trades whose stop fired, and legs whose exit did not complete: carried on every cycle on the schedule (never abandoned)."""
         self.resume_replacements(now)
         for leg in list(self.legs.values()):
-            if leg["state"] == "OPEN" and leg["protect"].get("S") == "FILLED":
+            if leg["state"] == "OPEN" and leg["protect"].get("S") == "FILLED" and not self._frozen(leg):
                 self._after_stop(leg, now)
-        for leg in [g for g in self.legs.values() if g["state"] == "CLOSING"]:
+        for leg in [g for g in self.legs.values() if g["state"] == "CLOSING" and not self._frozen(g)]:
             nt = leg.get("next_try")
             if nt and pd.Timestamp(now) < pd.Timestamp(nt):
                 continue
@@ -1460,7 +1482,7 @@ class DemoExecutor:
         It is looked up by its order id and completed (real price, stop-loss confirmed); if that fails it is closed, like a fresh entry.
         Runs every cycle, so a failed lookup is tried again. Sends no request when there is no such entry."""
         for key, leg in list(self.legs.items()):
-            if not (leg["state"] in ("PLANNED", "UNKNOWN") or (leg["state"] == "OPEN" and not leg.get("sl_price"))):
+            if not (leg["state"] in ("PLANNED", "UNKNOWN") or (leg["state"] == "OPEN" and not leg.get("sl_price"))) or self._frozen(leg):
                 continue
             cid = leg["ids"]["E"]
             try:
@@ -1503,7 +1525,7 @@ class DemoExecutor:
         side where Binance shows less than we recorded. Fired stops are booked and their trades finished. Returns the (symbol, side) pairs where
         that happened (or may be happening): there this reading and our records are from different moments and must not be compared."""
         listed = {a.get("clientAlgoId") for a in ex.get("algo", [])}
-        live = [g for g in self.legs.values() if g["state"] in ("OPEN", "CLOSING") and g.get("qty") and g.get("sl_price")]
+        live = [g for g in self.legs.values() if g["state"] in ("OPEN", "CLOSING") and g.get("qty") and g.get("sl_price") and not self._frozen(g)]
         sides = {(g["symbol"], g["pside"]) for g in live}
         short = {s for s in sides if float((ex.get("positions") or {}).get(s, 0.0)) + TOL < sum(float(self._leg_qty(g)) for g in self._sharing(*s))}
         moving = set()
@@ -1561,9 +1583,11 @@ class DemoExecutor:
                 for k, g in self.legs.items() if g["state"] in ("OPEN", "CLOSING") and g.get("qty")}
         rec = reconcile(view, ex, expect_on_exchange=True, now=now, known_ids={r["client_id"] for r in self.journal.records}, unsettled=moving)
         for f in rec.findings:
+            if (f.data.get("symbol"), f.data.get("pside")) in self.frozen_sides:     # reported, never repaired: a person decides there
+                continue
             if f.kind == "missing_protection":
                 leg = self.legs.get(f.data["leg"])
-                if leg and leg["state"] == "OPEN" and leg.get("sl_price"):           # no price yet: finish_interrupted_entries does it
+                if leg and leg["state"] == "OPEN" and leg.get("sl_price") and not self._frozen(leg):   # no price yet: finish_interrupted_entries does it
                     self._repair_stop(leg, now)
             elif f.kind == "missing_position":
                 for leg in [g for g in self._sharing(f.data["symbol"], f.data["pside"]) if g["state"] == "OPEN"]:
@@ -1605,7 +1629,8 @@ class DemoExecutor:
                              pnl_pct=None if cur is None else round(100 * d * (cur / leg["entry_price"] - 1), 3),
                              held_hours=round(held, 2), entry_time=leg["entry_time"], qty=_fmt(self._leg_qty(leg)),
                              funding=leg.get("funding") or 0.0, protected=leg["protect"]["S"] == "NEW", closing=leg["state"] == "CLOSING",
-                             alert=leg.get("alert")))
+                             alert=leg.get("alert") or ("NOT MANAGED: this coin and side hold something V2 cannot match to its records. Only its "
+                                                        "stop-loss on Binance is active. Check the exchange" if self._frozen(leg) else None)))
         return sorted(rows, key=lambda r: r["entry_time"], reverse=True)
 
     def effective_trades(self) -> list[dict]:
