@@ -749,6 +749,6 @@ class Monitor:
             strategies=self._strategy_rows(now), skipped=[],             # in the set but switched off: none (News trading was archived, it is not in the set)
             open_trades=open_rows, recent_trades=recent, desk=self._desk_view(now, px), prices=dict(px),
             min_hold=self.cfg.min_hold_hours, max_hold=self.cfg.max_hold_hours, poll_seconds=self.s.poll_seconds,
-            demo_max_hold=None if self.executor is None else getattr(getattr(self.executor.book, "cfg", None), "max_hold_hours", self.cfg.max_hold_hours),
+            demo_max_hold=None if self.executor is None else getattr(getattr(getattr(self.executor, "book", None), "cfg", None), "max_hold_hours", self.cfg.max_hold_hours),
             error=self.displaced or self.last_cycle_error or (self.startup.view()["detail"] if self.startup is not None and self.startup.result.status in ("refused", "limited") else ""),
         )
