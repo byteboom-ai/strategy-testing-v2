@@ -203,7 +203,7 @@ shows what would be sent right now.
 `src/live/safety.py`. A **halt** (file `state_v2/HALT.json`) stops NEW demo entries; exits, stop-losses and the 4-24h rules keep working. It survives
 restarts and is cleared by `python scripts/emergency_stop.py resume --yes`. Two kinds clear themselves once the cause is gone:
 a reconciliation halt (3 clean comparisons in a row, at least 2 minutes after the halt) and a connection halt (the account
-reachable again for 2 minutes); the daily loss baseline is kept. Every other halt needs a person. Automatic halts: daily loss >= 2% of futures equity
+reachable again for 2 minutes). The daily loss baseline is kept by every resume, also a manual one: only `resume --yes --reset-loss-baseline` drops it, and that is recorded. Every other halt needs a person. Automatic halts: daily loss >= 2% of futures equity
 (`daily_loss_limit` in `config/v2.toml`), free margin < 5%, demo futures account (balance, positions, orders) unreadable > 10 min, whatever the spot account says, repeated order errors, or a reconciliation finding that needs
 a human. `emergency_stop.py halt|status|resume|flatten-plan` works even if the dashboard hangs. This version sends no orders, so
 `flatten-plan` only lists what a close-everything would need.

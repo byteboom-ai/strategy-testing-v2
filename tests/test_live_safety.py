@@ -81,15 +81,15 @@ def test_new_utc_day_takes_a_new_baseline(tmp_path):
     assert json.loads((tmp_path / sf.STATE_FILE).read_text())["start_equity"] == 4950.0
 
 
-def test_baseline_survives_a_restart_and_resume_restarts_it(tmp_path):
+def test_baseline_survives_a_restart_and_a_resume(tmp_path):
     c = Clock()
     guard(tmp_path, clock=c).check_equity(5000.0)
     g = guard(tmp_path, clock=c)
     g.check_equity(4890.0)                                             # -2.2% measured against the saved baseline
     assert g.halted()
     g.resume()
-    g.check_equity(4890.0)                                             # new baseline: the same loss does not re-trigger
-    assert g.halted() is None and g.loss_today == 0
+    g.check_equity(4890.0)                                             # the same baseline: the day's loss is still over the limit
+    assert g.halted()["source"] == "loss-limit" and g.loss_today == pytest.approx(0.022)
 
 
 @pytest.mark.parametrize("eq", [None, 0, 0.0, -5])

@@ -2,7 +2,7 @@
 
 No orders are sent from here. A HALT only stops NEW entries (exits, stop-losses and the 4-24h rules keep working). The halt lives in
 one file (state_v2/HALT.json) that is re-read every cycle, so:  the command-line tool works even if the dashboard hangs, a halt
-survives restarts, and only a deliberate `resume` command clears it. Two exceptions clear themselves once the problem is gone:
+survives restarts, and only a deliberate `resume` command clears it (the day's loss baseline is kept; dropping it is a separate option). Two exceptions clear themselves once the problem is gone:
 a reconciliation halt (after several clean comparisons in a row) and a connection halt (after the account has been reachable
 again for a while). Loss-limit, margin, order-error, unknown-order, exit-failed, system and manual halts always need a person.
 
@@ -111,21 +111,27 @@ class SafetyGuard:
     def alerts(self) -> dict:
         return _read(self.dir / ALERT_FILE, {}) or {}
 
-    def resume(self, by: str = "manual") -> bool:
-        """Clear the halt. Today's loss baseline restarts from the next equity reading, so the same loss does not re-trigger."""
+    def resume(self, by: str = "manual", reset_loss_baseline: bool = False) -> bool:
+        """Clear the halt. Today's loss baseline is KEPT: the daily limit counts the whole day's loss, so after a loss-limit halt the next
+        equity reading halts again unless the account has recovered. reset_loss_baseline=True is the separate, deliberate step that
+        accepts today's loss: the next reading becomes the new baseline, and that is written into the safety events."""
         had = self.halt_path.exists()
         if had:
             self.halt_path.unlink()
-        st = _read(self.dir / STATE_FILE, {}) or {}
-        st.pop("day", None)
-        st.pop("start_equity", None)
-        _write(self.dir / STATE_FILE, st)
         self.order_errors = 0
         self._event("resume", f"{by}: halt cleared")
+        if reset_loss_baseline:
+            st = _read(self.dir / STATE_FILE, {}) or {}
+            old = st.pop("start_equity", None)
+            st["resets"] = [*(st.get("resets") or []), dict(time=self.clock().isoformat(), by=by, old_start_equity=old)]
+            _write(self.dir / STATE_FILE, st)
+            self._event("loss-baseline-reset", f"{by}: today's loss baseline ({'none' if old is None else format(old, ',.2f')}) was dropped on request; "
+                                               "the next equity reading becomes the new baseline")
+            log.warning("daily loss baseline reset by %s (was %s)", by, old)
         return had
 
     def _auto_resume(self, why: str) -> None:
-        """Clear a halt whose cause is gone. Unlike a manual resume, today's loss baseline and the order-error streak are kept."""
+        """Clear a halt whose cause is gone. Unlike a manual resume, the order-error streak is kept."""
         if self.alerts():                                                   # a position still needs attention: a person decides
             return
         if self.halt_path.exists():
@@ -159,8 +165,11 @@ class SafetyGuard:
         today = self.clock().strftime("%Y-%m-%d")
         sp = self.dir / STATE_FILE
         st = _read(sp, {}) or {}
-        if st.get("day") != today or not st.get("start_equity"):
-            st.update(day=today, start_equity=float(equity))
+        if st.get("day") != today:                                         # a new day: a new baseline, and yesterday's resets are history
+            st = dict(day=today, start_equity=float(equity), first_equity=float(equity))
+            _write(sp, st)
+        elif not st.get("start_equity"):                                   # after a deliberate reset: the day's first reading is kept beside it
+            st.update(start_equity=float(equity), first_equity=st.get("first_equity") or float(equity))
             _write(sp, st)
         start = float(st["start_equity"])
         self.loss_today = (start - equity) / start
@@ -216,8 +225,8 @@ class SafetyGuard:
     # ------------------------------------------------------------------ for the dashboard
     def view(self, rec: "Reconciliation | None" = None) -> dict:
         st = _read(self.dir / STATE_FILE, {}) or {}
-        return dict(enabled=True, halted=self.halted(), loss_limit_pct=self.loss_limit * 100,
-                    start_equity=st.get("start_equity"), loss_today_pct=None if self.loss_today is None else round(self.loss_today * 100, 3),
+        return dict(enabled=True, halted=self.halted(), loss_limit_pct=self.loss_limit * 100, baseline_resets_today=len(st.get("resets") or []),
+                    first_equity_today=st.get("first_equity"), start_equity=st.get("start_equity"), loss_today_pct=None if self.loss_today is None else round(self.loss_today * 100, 3),
                     alerts=self.alerts(), reconcile=None if rec is None else rec.view())
 
 
