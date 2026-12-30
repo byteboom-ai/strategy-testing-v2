@@ -1,0 +1,30 @@
+# Version 2 on Coolify. In Coolify choose the build pack "Docker Compose" and set
+#   Docker Compose Location = /docker-compose.coolify.yml
+# (docker-compose.yml is for a plain VPS without Coolify and is not used here.)
+#
+# No value is written in this file. Coolify reads the names below and shows them on the resource's "Environment Variables" page;
+# type the values there. A name marked ":?" must be filled in, or Coolify does not deploy.
+#
+# Only ONE bot may run per Binance Demo account: stop every other copy (also the one on your own computer) before this one starts.
+
+services:
+  bot:
+    build: {context: ., target: app}
+    environment:
+      V2_HOST: 0.0.0.0
+      V2_PORT: "8766"
+      V2_BINANCE_DEMO_API_KEY: ${V2_BINANCE_DEMO_API_KEY:?}
+      V2_BINANCE_DEMO_API_SECRET: ${V2_BINANCE_DEMO_API_SECRET:?}
+      V2_BINANCE_TRADING_MODE: ${V2_BINANCE_TRADING_MODE:-demo}
+      # off = sends nothing (the first deploy should use this) | demo = sends orders to the Binance DEMO account, once armed
+      V2_EXECUTION_MODE: ${V2_EXECUTION_MODE:-off}
+      # The dashboard is reached through Coolify's proxy, so it must ask for a name and a password.
+      V2_DASHBOARD_USER: ${V2_DASHBOARD_USER:-admin}
+      V2_DASHBOARD_PASSWORD: ${V2_DASHBOARD_PASSWORD:?}
+    volumes: ["state_v2:/app/state_v2"]      # the trade records. Deleting this volume deletes them.
+    restart: unless-stopped
+    stop_grace_period: 30s
+    # No "ports:" on purpose: add a domain for this service in Coolify with the port at the end, for example https://bot.example.com:8766
+
+volumes:
+  state_v2:

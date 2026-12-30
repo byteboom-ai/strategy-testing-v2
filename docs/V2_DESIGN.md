@@ -780,3 +780,28 @@ It ends with one of two lines. "NOT ENOUGH TO JUDGE YET" when there are fewer th
 The report sends no question, needs no key, changes no setting and writes no file; it does not repair or move a damaged line of
 the log. With `mode = "off"` (the shipped setting) or `"mock"` there is nothing real to measure, and it says exactly that. Real
 figures need the stage "real, records only" of section 14, which has to be approved first. See `tests/test_s5_ai_usage.py`.
+
+## 18. Running on a server with Coolify - PREPARED; the Docker build is checked by GitHub, the server itself is not checked yet
+
+What is in the repository for this: `docker-compose.coolify.yml`, the dashboard password, and `/healthz`.
+
+* **Why a separate compose file.** `docker-compose.yml` is for a plain server: it reads `.env.v2` from the folder, keeps the records in the
+  folder `./state_v2` and opens the dashboard only to the server itself. Under Coolify there is no `.env.v2` (it is never in the repository),
+  the dashboard is reached through Coolify's proxy, and a named volume gets the right owner by itself. So the Coolify file names every value
+  it needs (`${NAME:?}` = Coolify refuses to deploy while it is empty), has no `ports:`, and keeps the records in the volume `state_v2`.
+* **The dashboard password.** Behind a proxy the page can be reached by anyone who knows the address. With `V2_DASHBOARD_PASSWORD` set, the
+  server answers 401 to every request without the right name and password (HTTP Basic, compared in constant time). The password is read in
+  `settings.py` only, is kept out of `repr`, and is on the list of values that are cut out of every log line. Without a password nothing
+  changes; a start on a non-local address without one prints a warning. Over plain `http://` the password travels unencrypted: give the
+  service an `https://` domain in Coolify.
+* **`/healthz`** is what Docker's health check asks. It needs no password and answers only `{"ok": true}`.
+* **Records.** They are not in the repository. A new server starts with an empty `state_v2` volume: the first start needs an empty demo
+  account, and the coins are armed again (`python scripts/arm_execution.py arm --symbols ... --yes` in the container's terminal, then a
+  restart). Deleting the volume, or the Coolify resource with its volumes, deletes the records.
+* **One bot per demo account.** The "one program at a time" note only sees programs that share one records folder. A bot on a server and a
+  bot on a PC do not see each other: the second one finds positions it cannot explain and stops trading. Stop the other one first.
+* **Deploys.** Coolify does not do rolling updates for compose resources: the old container is stopped, then the new one starts. An orderly
+  stop removes the "program at work" note; after a hard stop the new container waits until the note is three minutes old.
+
+Order of the first deploy: 1. stop every other bot on this demo account; 2. deploy with `V2_EXECUTION_MODE=off` and read the dashboard
+(connections green, account empty, first start passed); 3. set `V2_EXECUTION_MODE=demo` and redeploy; 4. arm in the terminal; 5. restart.

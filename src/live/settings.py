@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PREFIX = "V2_"
 ENV_FILE, CONFIG_FILE = ".env.v2", "config/v2.toml"
 AI_TOKEN_NAME, AI_KEY_NAME, AI_URL_NAME = "V2_ANTHROPIC_AUTH_TOKEN", "V2_ANTHROPIC_API_KEY", "V2_ANTHROPIC_BASE_URL"
-SECRET_NAMES = ("V2_BINANCE_DEMO_API_KEY", "V2_BINANCE_DEMO_API_SECRET", AI_TOKEN_NAME, AI_KEY_NAME)
+DASH_PASSWORD_NAME = "V2_DASHBOARD_PASSWORD"               # set = the dashboard asks for a name and this password (needed on a server)
+SECRET_NAMES = ("V2_BINANCE_DEMO_API_KEY", "V2_BINANCE_DEMO_API_SECRET", AI_TOKEN_NAME, AI_KEY_NAME, DASH_PASSWORD_NAME)
 DEFAULT_PORT, V1_PORT = 8766, 8765
 DEFAULT_STATE_DIR = "state_v2"
 
@@ -353,6 +354,13 @@ class LiveSettings:
     _secret: str = field(default="", repr=False, compare=False)
     _ai_token: str = field(default="", repr=False, compare=False)
     _ai_key: str = field(default="", repr=False, compare=False)
+    dash_user: str = "admin"                                        # the name the dashboard asks for, when a password is set
+    _dash_password: str = field(default="", repr=False, compare=False)
+
+    def dashboard_login(self) -> tuple[str, str] | None:
+        """(name, password) the dashboard asks for, or None = it asks for nothing (fine on your own computer, not on a server).
+        Only for the dashboard server. Never put the result in a log, UI or response."""
+        return (self.dash_user, self._dash_password) if self._dash_password else None
 
     @property
     def ai_configured(self) -> bool:
@@ -416,6 +424,8 @@ class LiveSettings:
             _ai_key=e("ANTHROPIC_API_KEY"),
             _key=e("BINANCE_DEMO_API_KEY"),
             _secret=e("BINANCE_DEMO_API_SECRET"),
+            dash_user=e("DASHBOARD_USER", "admin"),
+            _dash_password=e("DASHBOARD_PASSWORD"),
         )
 
     def public_view(self) -> dict:

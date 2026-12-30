@@ -169,6 +169,13 @@ simple dashboard. No API key is needed and **no orders are placed** in this vers
     python scripts/run_live.py              # dashboard at http://127.0.0.1:8766
     python scripts/run_live.py --once       # one cycle, text summary, no server
 
+**On a server (Coolify).** Use `docker-compose.coolify.yml` (build pack "Docker Compose", location `/docker-compose.coolify.yml`, branch
+`v2-safety-and-prep`). The keys and the dashboard password are typed into Coolify's "Environment Variables" page, never into a file in
+this repository. With `V2_DASHBOARD_PASSWORD` set, every page and figure asks for a name (`V2_DASHBOARD_USER`, "admin" if not set) and that
+password; only `/healthz` answers without them, and it shows nothing. The trade records live in the Docker volume `state_v2`: a new server
+starts with an empty one, so the first start and the arming are done again there. Only one bot may run per demo account: stop the one on
+your own computer first. Steps: `docs/V2_DESIGN.md`, section 18.
+
 The page shows only: account balance and total P&L; connection status (Binance market data, Binance demo);
 a BUY / SELL / HOLD table for the nine strategies; open trades (coin, entry, current price, P&L, time held); recent
 completed trades with profit or loss. Until a demo account is connected the balance is a **paper account**

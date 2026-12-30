@@ -14,5 +14,5 @@ RUN useradd --uid 1000 --create-home bot && mkdir -p /app/state_v2 && chown bot 
 USER bot
 ENV V2_HOST=0.0.0.0 V2_PORT=8766
 EXPOSE 8766
-HEALTHCHECK --interval=30s --timeout=10s --start-period=120s CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/api/state', timeout=8)"]
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/healthz', timeout=8)"]
 CMD ["python", "scripts/run_live.py"]

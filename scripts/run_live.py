@@ -252,9 +252,15 @@ def main() -> int:
 
     from src.live.server import create_app
 
+    login = s.dashboard_login()
     print(f"Version 2 dashboard: http://{host}:{port}   (execution: {s.execution_mode}; stop with Ctrl+C)")
+    if login:
+        print(f"The dashboard asks for a name and a password (name: {login[0]}).")
+    elif host not in ("127.0.0.1", "localhost", "::1"):
+        print("WARNING: the dashboard answers on every network address of this machine and asks for NO password. "
+              "On a server set V2_DASHBOARD_PASSWORD, or make sure the port cannot be reached from outside.")
     try:
-        uvicorn.run(create_app(mon), host=host, port=port, log_level="warning")
+        uvicorn.run(create_app(mon, login=login), host=host, port=port, log_level="warning")
     finally:
         clear_running(s.state_dir, token)                      # an orderly end: the next start need not wait
     return 0
