@@ -2,7 +2,7 @@
 
     python scripts/arm_execution.py status
     python scripts/arm_execution.py arm --symbols BTCUSDT [--max-order-notional N] [--max-total-notional N] [--capital-per-strategy N] --yes
-    python scripts/arm_execution.py disarm
+    python scripts/arm_execution.py disarm          no new trades; open trades are still managed and closed by the running bot
 
 Arming reads the demo futures equity (read-only), fixes the size per strategy at equity / 9, and records the baseline for P&L.
 It refuses if the futures wallet is empty or Version 2's first-start account check has not passed yet. It does not transfer funds or change any account setting.
@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.live.demo import DemoClient  # noqa: E402
 from src.live.demo_setup import SYMBOLS  # noqa: E402
-from src.live.executor import ArmState, disarm, load_arm, write_arm  # noqa: E402
+from src.live.executor import ArmState, disarm, load_arm, unfinished_trades, write_arm  # noqa: E402
 from src.live.instance import NotOurState, check_state_dir, initialized  # noqa: E402
 from src.live.settings import LiveSettings  # noqa: E402
 
@@ -39,7 +39,11 @@ def main(argv) -> int:
         print("V2_EXECUTION_MODE:", s.execution_mode)
         return 0
     if cmd == "disarm":
-        print("Disarmed." if disarm(s.state_dir) else "Was not armed.")
+        print("Disarmed: no new trades." if disarm(s.state_dir) else "Was not armed.")
+        left = unfinished_trades(s.state_dir / "demo_exec")
+        if left:
+            print(f"{len(left)} trade(s) still open: {'; '.join(left)}.\nVersion 2 keeps managing them (stop-loss, signal exit, 24-hour close) as long as it "
+                  "runs with V2_EXECUTION_MODE=demo.")
         return 0
     if cmd == "arm":
         syms = [x.strip().upper() for x in (opt(argv, "--symbols", "") or "").split(",") if x.strip()]

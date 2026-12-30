@@ -17,6 +17,7 @@ from . import results as results_mod
 from .desk import Desk
 from .explain import GRADE_RULE, STRENGTH_RULE
 from .demo import usdt_numbers
+from .executor import load_arm, unfinished_trades
 from .feed import STEP, LiveFeed, last_boundary
 from .settings import LiveSettings
 from .signals import input_problem
@@ -72,6 +73,7 @@ class Monitor:
         self.last_open_rows: list[dict] = []
         self._backtest = None
         self._desk, self._history = Desk(self), []       # per-trade detail for the dashboard (display only)
+        self._unmanaged = unfinished_trades(settings.state_dir / "demo_exec") if executor is None else []      # open demo trades nobody manages
 
     # ------------------------------------------------------------------ per-strategy results (display only)
     def results_view(self, open_rows=None) -> dict:
@@ -404,6 +406,11 @@ class Monitor:
             m = self.demo_market
             rows.append(dict(name="Demo prices (for demo trades)", status="connected" if m.prices_fresh() and not m.error else "delayed" if m.prices_at is not None else "not_checked",
                              detail=m.error or ("demo mark prices" if m.prices_at is not None else "waiting for first prices")))
+        if self._unmanaged:
+            rows.append(dict(name="Open demo trades", status="blocked", detail=f"NOT MANAGED: {len(self._unmanaged)} open trade(s) on record, but execution mode is "
+                             f"'{s.execution_mode}'. Only their stop-loss on Binance is active: " + "; ".join(self._unmanaged[:5])))
+        if self.executor is not None and load_arm(s.state_dir) is None:
+            rows.append(dict(name="Arming", status="partial", detail="NOT ARMED: no new trades. Open trades are still managed and closed"))
         if self.safety is not None:
             h = self.safety.halted()
             rec = self.last_reconcile
@@ -421,7 +428,7 @@ class Monitor:
         """Real demo-account numbers for the dashboard when execution is on: equity, P&L, actual open positions and fills."""
         if self.executor is None:
             return None
-        ex, arm = self.executor, __import__("src.live.executor", fromlist=["load_arm"]).load_arm(self.s.state_dir)
+        ex, arm = self.executor, load_arm(self.s.state_dir)
         d = self.demo.state() if self.demo is not None else None
         nums = usdt_numbers(d.get("futures") if d else None)   # USDT only
         equity, upnl = (nums[0], nums[2]) if nums else (None, None)

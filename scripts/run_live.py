@@ -172,7 +172,7 @@ def main() -> int:
                 return {}
 
         if s.execution_mode == "demo":
-            from src.live.executor import maybe_build_executor
+            from src.live.executor import load_arm, maybe_build_executor
 
             from src.config import UNIVERSE
             from src.live.venue import DemoMarket
@@ -182,11 +182,20 @@ def main() -> int:
             if execu is None:
                 print("V2_EXECUTION_MODE=demo but execution is NOT armed (or keys missing): order sending stays DISABLED. "
                       "Arm with: python scripts/arm_execution.py arm --yes")
+            elif load_arm(s.state_dir) is None:
+                print("NOT ARMED: no new trades. The open trades on record are still managed: stop-loss, signal exit and the 24-hour close go on.")
             else:
                 print("DEMO EXECUTION IS ON: real orders go to the Binance DEMO account (virtual funds) within the armed limits.")
         else:
             dry = DryRunExecutor(s.state_dir / "demo_dryrun", ExecConfig(), rules, avail, s.dryrun_assumed_equity, marks=marks)
             print(f"V2_EXECUTION_MODE=dryrun: orders are built and journaled in {s.state_dir.name}/demo_dryrun/, NOTHING is sent to Binance.")
+    if execu is None:
+        from src.live.executor import unfinished_trades
+
+        left = unfinished_trades(s.state_dir / "demo_exec")
+        if left:
+            print(f"WARNING: {len(left)} open demo trade(s) on record ({'; '.join(left[:5])}) and nothing manages them, because V2_EXECUTION_MODE is "
+                  f"'{s.execution_mode}'. Only their stop-loss on Binance is active. Set V2_EXECUTION_MODE=demo to have them managed.")
     try:
         parts = build_management(s, execu=execu, guard=guard, rules=rules, startup=startup)
     except StartRefused as e:

@@ -1,8 +1,9 @@
 """Demo order execution: turns the Book's decisions into real orders on the Binance DEMO futures account.
 
 DISABLED BY DEFAULT. Orders can only be sent when ALL of these hold: V2_EXECUTION_MODE=demo, V2_BINANCE_TRADING_MODE=demo, the demo
-hosts, an arm file (state_v2/ARMED.json, created by `scripts/arm_execution.py`) naming the allowed symbols and size caps, and (for
-entries) no halt. Exits, cancels and protection are NOT blocked by a halt: a halt must never leave a position unmanaged.
+hosts, and for a NEW trade also an arm file (state_v2/ARMED.json, created by `scripts/arm_execution.py`) naming the allowed symbols and
+size caps, and no halt. Exits, cancels and stop-losses are blocked by neither a halt nor a missing arm file: disarming or halting must never
+leave a position unmanaged. Without an armed symbol they are allowed only for a trade that is still open in our own records.
 
 Per leg (one strategy x coin):  write-ahead journal -> MARKET entry -> read the fill -> stop-loss placed from the REAL fill price,
 as a conditional order with the filled quantity (there is no take-profit) -> later: cancel the stop, MARKET exit (4h/24h/signal rules come
@@ -147,6 +148,16 @@ def disarm(state_dir: Path) -> bool:
     return False
 
 
+def unfinished_trades(folder: Path) -> list[str]:
+    """The trades that our records in `folder` say are not finished, for people to read. Records that cannot be read count as one."""
+    p = Path(folder) / "exec_legs.json"
+    try:
+        legs = json.loads(p.read_text(encoding="utf-8")).get("legs", {}) if p.exists() else {}
+        return [f"{g['name']} {g['coin']} {'long' if g['dir'] > 0 else 'short'}" for g in legs.values() if g["state"] not in ("CLOSED", "NOT_PLACED")]
+    except Exception:  # noqa: BLE001
+        return [f"unknown ({p.name} cannot be read)"]
+
+
 def _slim(body) -> dict:
     keep = ("orderId", "algoId", "clientOrderId", "clientAlgoId", "status", "algoStatus", "avgPrice", "executedQty", "cumQuote",
             "triggerPrice", "actualOrderId", "actualPrice")
@@ -243,12 +254,22 @@ class DemoExecutor:
         if not initialized(self.state_dir):
             raise ExecutionDisabled("the first-start account check has not passed")
         arm = load_arm(self.state_dir)
-        if arm is None:
-            raise ExecutionDisabled("not armed")
-        if params.get("symbol") not in arm.symbols:
-            raise ExecutionDisabled(f"{params.get('symbol')} is not an armed symbol")
+        why = "not armed" if arm is None else "" if params.get("symbol") in arm.symbols else f"{params.get('symbol')} is not an armed symbol"
+        if why and (kind == "entry" or not self._for_recorded_trade(kind, params)):
+            raise ExecutionDisabled(why)
         if kind == "entry" and self.safety is not None and self.safety.halted():
             raise ExecutionDisabled("trading is halted: no new entries")
+
+    def _for_recorded_trade(self, kind: str, params: dict) -> bool:
+        """Is this exit, stop-loss or cancel for something in our own records? (Every id is written to disk before it is sent.)"""
+        cid = params.get("newClientOrderId") or params.get("clientAlgoId")
+        if kind == "cancel":
+            return self.journal.get(cid) is not None
+        for g in self.legs.values():
+            own = {g["ids"]["S"], *(g.get("restoring") or {}).values()} if kind == "stop" else {x["xid"] for x in g.get("exit_orders") or []}
+            if cid in own and (g["symbol"], g["pside"]) == (params["symbol"], params["positionSide"]) and g.get("qty"):
+                return Decimal(params["quantity"]) <= Decimal(g["qty"])
+        return False
 
     def reading_is_current(self, ex: dict) -> bool:
         """False if this exchange reading may be older than our own last order: comparing it would report false mismatches."""
@@ -1618,14 +1639,16 @@ class _Hooks:
 
 
 def maybe_build_executor(settings, rules, safety, marks=None, transport=None, folder: Path | None = None) -> DemoExecutor | None:
-    """The executor exists only when execution is explicitly on AND armed. Otherwise None (execution disabled, the default)."""
+    """The executor exists only when execution is explicitly on AND (armed, or a recorded trade is still open). Otherwise None (the default).
+    Not armed with an open trade: it manages and closes that trade and can open nothing."""
     if settings.execution_mode != "demo" or not settings.keys_configured:
         return None
-    if load_arm(settings.state_dir) is None:
+    folder = folder or settings.state_dir / "demo_exec"
+    if load_arm(settings.state_dir) is None and not unfinished_trades(folder):
         return None
     from ..config import ExecConfig
 
     def factory(gate):
         return OrderClient(settings, gate, transport=transport)
 
-    return DemoExecutor(folder or settings.state_dir / "demo_exec", ExecConfig(), rules, factory, settings.state_dir, safety, marks=marks)
+    return DemoExecutor(folder, ExecConfig(), rules, factory, settings.state_dir, safety, marks=marks)

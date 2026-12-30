@@ -212,6 +212,8 @@ a human. `emergency_stop.py halt|status|resume|flatten-plan` works even if the d
 `src/live/orders.py` (the only code that can send an order; strict validation), `src/live/executor.py` (entry -> stop-loss from the real fill ->
 exit, write-ahead journal, duplicate protection, restart recovery). Orders can only be sent when `V2_EXECUTION_MODE=demo`,
 `V2_BINANCE_TRADING_MODE=demo`, the first-start check has passed and `python scripts/arm_execution.py arm --symbols BTCUSDT --yes` has been run (symbols and size caps).
+`arm_execution.py disarm` stops NEW trades only. Trades that are still open keep their stop-loss and are managed and closed as usual, also after a restart or
+with a damaged `ARMED.json`. `V2_EXECUTION_MODE=off` sends nothing at all: with an open trade on record the start and the dashboard then warn that nobody manages it.
 The first test is one minimum-size BTC trade: `python scripts/first_test_trade.py` (plan only) / `--yes-place-demo-order`.
 Several strategies share one Binance position per coin and side. Each trade keeps its own quantity record, and nothing larger than what is still
 open of that trade is ever sent (see `docs/V2_DESIGN.md`, section 5). The profit of a trade comes from its own fills, fees and share of the funding
