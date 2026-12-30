@@ -291,7 +291,7 @@ class Monitor:
             d = self.demo.state() if self.demo is not None else None
             if d is None or not self.s.keys_configured:
                 return
-            self.safety.check_connection(d.get("last_ok_at"))
+            self.safety.check_connection(d["trading_ok_at"] if "trading_ok_at" in d else d.get("last_ok_at"))
             nums = usdt_numbers(d.get("futures"))      # USDT settlement balance only; USDC/BTC never count
             if nums:
                 equity, available, _ = nums

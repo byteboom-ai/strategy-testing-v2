@@ -275,6 +275,7 @@ class DemoAccount:
         self.s, self.interval, self._transport = settings, interval, transport
         self.read_exchange = read_exchange            # also read positions / open orders (for safety checks)
         self._last_ok: float | None = None
+        self._trading_ok: float | None = None         # the last time everything trading depends on was read in one check (see refresh)
         self._client: DemoClient | None = None
         self._lock = threading.Lock()
         self._state: dict = self._blank("not_checked", "waiting for first check")
@@ -284,7 +285,7 @@ class DemoAccount:
 
     @staticmethod
     def _blank(status: str, detail: str) -> dict:
-        return dict(status=status, detail=detail, checked_at=None, demo_verified=False, spot=None, futures=None, last_ok_at=None, exchange=None)
+        return dict(status=status, detail=detail, checked_at=None, demo_verified=False, spot=None, futures=None, last_ok_at=None, trading_ok_at=None, exchange=None)
 
     def state(self) -> dict:
         with self._lock:
@@ -349,8 +350,14 @@ class DemoAccount:
                 exch = dict(ok=False, error=e.message)
             except Exception as e:  # noqa: BLE001
                 exch = dict(ok=False, error=f"unexpected error ({type(e).__name__})")
+        # What the safety checks count as "reachable": the FUTURES balance and, where they are read, positions and orders. The spot account
+        # alone says nothing about the account the trades are on.
+        if res["futures"]["ok"] and (not self.read_exchange or exch["ok"]):
+            self._trading_ok = time.time()
+        elif res["futures"]["ok"]:
+            status, detail = "partial", f"USD-M Futures balance OK; positions and orders: {exch['error']}"
         self._set(dict(status=status, detail=detail, checked_at=time.time(), demo_verified=bool(ok),
-                       spot=res["spot"], futures=res["futures"], last_ok_at=self._last_ok, exchange=exch))
+                       spot=res["spot"], futures=res["futures"], last_ok_at=self._last_ok, trading_ok_at=self._trading_ok, exchange=exch))
         kinds = {e.kind for e in errors.values()}
         self._delay = (300.0 if "rate_limit" in kinds else 120.0 if kinds & {"invalid_keys", "blocked"} else
                        60.0 if kinds else self.interval)

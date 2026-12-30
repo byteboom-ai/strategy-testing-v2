@@ -7,7 +7,7 @@ a reconciliation halt (after several clean comparisons in a row) and a connectio
 again for a while). Loss-limit, margin, order-error, unknown-order, exit-failed, system and manual halts always need a person.
 
 Automatic halts: daily loss >= limit (default 2% of futures equity), reconciliation finding that needs a human, repeated order
-errors, demo connection lost for too long, free margin too low.
+errors, the demo FUTURES account unreadable for too long (a working spot connection does not count), free margin too low.
 """
 from __future__ import annotations
 
@@ -175,10 +175,11 @@ class SafetyGuard:
             self.halt(f"free margin {available:,.2f} is below {self.min_free:.0%} of equity {equity:,.2f}", "margin")
 
     def check_connection(self, last_ok_ts: float | None) -> None:
+        """last_ok_ts: when the futures balance, positions and orders were last read in full (None = never since this start)."""
         ref = last_ok_ts if last_ok_ts else self.started.timestamp()
         gap = self.clock().timestamp() - ref
         if gap > self.max_disconnect_s:
-            self.halt(f"demo account not reachable for {gap / 60:.0f} min", "connection")
+            self.halt(f"demo futures account (balance, positions, orders) not readable for {gap / 60:.0f} min", "connection")
         h = self.halted()
         if not h or h.get("source") != "connection" or gap > CONNECTED_GAP_S:
             self._conn_ok_since = None
@@ -186,7 +187,7 @@ class SafetyGuard:
         now = self.clock()
         self._conn_ok_since = self._conn_ok_since or now
         if (now - self._conn_ok_since).total_seconds() >= AUTO_RESUME_AFTER_S:
-            self._auto_resume(f"demo account reachable again for {AUTO_RESUME_AFTER_S / 60:.0f} min")
+            self._auto_resume(f"demo futures account readable again for {AUTO_RESUME_AFTER_S / 60:.0f} min")
 
     def record_order_result(self, ok: bool) -> None:
         self.order_errors = 0 if ok else self.order_errors + 1
