@@ -4,8 +4,9 @@ No orders are sent from here. A HALT only stops NEW entries (exits, stop-losses 
 one file (state_v2/HALT.json) that is re-read every cycle, so:  the command-line tool works even if the dashboard hangs, a halt
 survives restarts, and only a deliberate `resume` command clears it (the day's loss baseline is kept; dropping it is a separate option). Two exceptions clear themselves once the problem is gone:
 a reconciliation halt (after several clean comparisons in a row) and a connection halt (after the account has been reachable
-again for a while). Loss-limit, margin, order-error, unknown-order, exit-failed, protection, start-up, system and manual halts always need
-a person. When one of those is raised while a self-clearing halt is in place, it REPLACES that halt (the earlier reason is kept inside
+again for a while). Loss-limit, margin, order-error, unknown-order, exit-failed, protection, unexplained, start-up, system and manual halts
+always need a person ("unexplained": the executor found a trade of ours that is gone from the exchange, or smaller there, with no order
+that explains it). When one of those is raised while a self-clearing halt is in place, it REPLACES that halt (the earlier reason is kept inside
 it): otherwise the earlier halt would clear itself later and take the reason that needs a person with it.
 
 Automatic halts: daily loss >= limit (default 2% of futures equity), reconciliation finding that needs a human, repeated order
@@ -279,7 +280,8 @@ def reconcile(legs: dict, ex: dict, expect_on_exchange: bool, tolerance_steps: d
               known_ids: set | None = None, unsettled: set | None = None) -> Reconciliation:
     """Compare the program's own legs with the exchange.
 
-    legs: position key -> dict(symbol, pside, qty still open (str/float), ids{E,S,X}, also = further stop ids it owns);
+    legs: position key -> dict(symbol, pside, qty still open (str/float), ids{E,S,X}, also = further stop ids it owns, and optionally
+          sl = the stop price on record and moving = True while its stop is being moved or put back: then quantity and price are not compared);
     ex: dict(positions {(symbol, pside): qty}, algo [dict(clientAlgoId, symbol, positionSide)], open_orders [..]).
     unsettled: (symbol, pside) sides where one of our stops has just fired, so this reading and our records are from different moments.
     expect_on_exchange=False (dry run): the legs are hypothetical, so they are NOT compared; only unexpected exchange state is reported.
@@ -316,10 +318,22 @@ def reconcile(legs: dict, ex: dict, expect_on_exchange: bool, tolerance_steps: d
                                           "none: a human decides"))
         for key, lg in legs.items():
             side, sid = (lg["symbol"], lg["pside"]), lg["ids"]["S"]
-            if side not in pos or side in unsettled or float(lg["qty"]) <= 0 or sid in algo:
+            if side not in pos or side in unsettled or float(lg["qty"]) <= 0:
                 continue
-            r.findings.append(Finding("missing_protection", "warn", f"{key} {lg['symbol']}: stop-loss order {sid} is not open",
-                                      "find out what it did; replace it only if it never fired", {"leg": key}))
+            if sid not in algo:
+                r.findings.append(Finding("missing_protection", "warn", f"{key} {lg['symbol']}: stop-loss order {sid} is not open",
+                                          "find out what it did; replace it only if it never fired", {"leg": key}))
+                continue
+            if lg.get("moving"):
+                continue
+            q, tp = _num_or_none(algo[sid].get("quantity")), _num_or_none(algo[sid].get("triggerPrice"))
+            if q is not None and abs(q - float(lg["qty"])) > 1e-9:           # too much could sell another strategy's share; too little leaves a part open
+                r.findings.append(Finding("wrong_protection_size", "warn", f"{key} {lg['symbol']}: its stop-loss {sid} is for {q:g} but {float(lg['qty']):g} is open",
+                                          "replace it by one of the right size (cancel first)", {"leg": key}))
+            sl = _num_or_none(lg.get("sl"))
+            if tp is not None and sl is not None and abs(tp - sl) > 1e-9 * max(abs(sl), 1.0):
+                r.findings.append(Finding("wrong_protection_price", "halt", f"{key} {lg['symbol']}: its stop-loss {sid} is at {tp:g} on Binance but "
+                                          f"{sl:g} in the records", "none: a human decides", {"leg": key}))
         mine = {i for lg in legs.values() for i in (lg["ids"]["S"], *(lg.get("also") or ()))}
         for cid, a in algo.items():
             if PROTECTIVE_ID.match(cid) and cid not in mine and (known_ids is None or cid in known_ids):
@@ -346,6 +360,14 @@ def reconcile(legs: dict, ex: dict, expect_on_exchange: bool, tolerance_steps: d
     return r
 
 
+def _num_or_none(v) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and f > 0 else None
+
+
 def parse_exchange_state(position_risk: list, algo_orders: list, open_orders: list) -> dict:
     """Tolerant parse of Binance responses (hedge mode: one row per symbol and positionSide)."""
     pos = {}
@@ -356,7 +378,8 @@ def parse_exchange_state(position_risk: list, algo_orders: list, open_orders: li
             continue
         if q > 0:
             pos[(p.get("symbol"), p.get("positionSide", "BOTH"))] = q
-    algo = [dict(clientAlgoId=a.get("clientAlgoId"), symbol=a.get("symbol"), positionSide=a.get("positionSide")) for a in algo_orders or []]
+    algo = [dict(clientAlgoId=a.get("clientAlgoId"), symbol=a.get("symbol"), positionSide=a.get("positionSide"), quantity=a.get("quantity"),
+                 triggerPrice=a.get("triggerPrice")) for a in algo_orders or []]
     oo = [dict(clientOrderId=o.get("clientOrderId"), symbol=o.get("symbol")) for o in open_orders or []]
     return dict(positions=pos, algo=algo, open_orders=oo)
 

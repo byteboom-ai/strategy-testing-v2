@@ -60,6 +60,12 @@ UNCOVERED_ALERT_S = 10.0        # an open trade without an active stop-loss on B
 UNCOVERED_CLOSE_S = 60.0        # ... for this long: the last resort. A stop is placed for what Binance shows of the trade; if Binance refuses it,
 #                                 the trade is closed at market for its own quantity (see _last_resort)
 NEW_POSITION_S = 120.0          # a position this young that Binance does not show is looked for again, not written off
+ABSENT_RECHECK_S = 2.0          # "not there" straight after an unclear answer is asked a second time: the demo can show a new order late
+STOP_CHECK_S = 20.0             # the stop-loss of every open trade is looked up by its own id this often (finds a stop cancelled by hand)
+UNCONFIRMED_WAIT_S = 15.0       # a stop Binance accepted but does not show yet is waited for this long before another one may be placed
+UNPROTECTED_RETRY_S = 15        # an exit that did not finish and left the trade without a stop-loss is tried again at least this often
+FAST_LOOK_S = 300.0             # for this long after a trade lost its stop-loss it is looked at every few seconds, afterwards every cycle
+RETRY_OUTCOMES = ("rate_limited", "not_placed")      # Binance took nothing. That is no refusal: the stop-loss is tried again
 CLOCK_SLACK_MS = 300_000        # a time from Binance may differ this much from ours
 FUNDING_EVERY_S = 300.0
 FUNDING_OVERLAP_MS = 2 * 3_600_000        # payments that show up late are still found
@@ -207,6 +213,7 @@ class DemoExecutor:
         self.entry_block = ""                      # why no new trade may be opened now (the start-up check); "" = no such reason
         self.frozen_sides: set = set()             # (symbol, side) pairs that hold something unexplained: nothing is sent or decided there
         self.last_stop_outcome = None              # what Binance answered to the last stop-loss that was put back (see _restore)
+        self._stop_seen: dict[str, dict] = {}      # trade -> when its stop-loss was last asked for and last seen active (this run only)
         self._load()
         self.db = TradeDB(self.folder / DB_FILE, self.state_dir)  # permanent copy for reading and sharing; never read by the bot
         self._check_journal()
@@ -345,7 +352,10 @@ class DemoExecutor:
         return sum(float(self._leg_qty(g)) for g in self._sharing(leg["symbol"], leg["pside"], leg["key"]))
 
     def total_open_notional(self) -> float:
-        return sum(float(self._leg_qty(g)) * g["entry_price"] for g in self.legs.values() if g.get("qty") and g.get("entry_price"))
+        """What Version 2's unfinished trades add up to, for the total limit. A trade that is gone from the exchange without an explanation
+        (UNEXPLAINED) is not counted: Binance shows nothing of it, and it stays on record only for a person to look at."""
+        return sum(float(self._leg_qty(g)) * g["entry_price"] for g in self.legs.values()
+                   if g.get("qty") and g.get("entry_price") and g["state"] != "UNEXPLAINED")
 
     # ------------------------------------------------------------------ the one send routine (write-ahead already done by caller)
     def _send(self, cid, method, path, params, resolver):
@@ -379,16 +389,23 @@ class DemoExecutor:
         return "ok", body
 
     def _resolve(self, cid, resolver):
-        """Unknown outcome: look the order up by its client id. Never re-send blindly."""
-        for _ in range(3):
+        """Unknown outcome: look the order up by its client id. Never re-send blindly. "Not there" counts only when Binance says it twice,
+        ABSENT_RECHECK_S apart: straight after an unclear answer the order may exist and simply not be shown yet."""
+        absent = errors = 0
+        while errors < 3:
             try:
                 body = resolver()
                 self.journal.update(cid, status="ACK", response=_slim(body), resolved_by_lookup=True)
                 return "ok", body
             except DemoError as e:
                 if _is_absent(e):
-                    self.journal.update(cid, status="NOT_PLACED", error="confirmed absent on the exchange")
-                    return "not_placed", None
+                    absent += 1
+                    if absent >= 2:
+                        self.journal.update(cid, status="NOT_PLACED", error="confirmed absent on the exchange (asked twice)")
+                        return "not_placed", None
+                    self.sleep(ABSENT_RECHECK_S)
+                    continue
+                errors += 1
                 self.sleep(1.0)
         self.journal.update(cid, status="UNKNOWN", error="could not confirm; not re-sent")
         self._halt(f"order {cid}: outcome unknown and could not be looked up", "unknown-order")
@@ -837,7 +854,8 @@ class DemoExecutor:
                 self.safety.clear_critical(leg["key"])                       # (the halt itself stays until a person resumes)
 
     def _covered(self, leg) -> bool:
-        return leg["protect"].get("S") in ("NEW", "FILLED") and not leg.get("replacing") and not (leg.get("restoring") or {}).get("S")
+        return (leg["protect"].get("S") in ("NEW", "FILLED") and not leg.get("replacing") and not (leg.get("restoring") or {}).get("S")
+                and not leg.get("stop_unconfirmed"))
 
     def watch_protection(self, now) -> None:
         """Every cycle, for every open trade: is its stop-loss active on Binance? If not: since when, and what is done about it.
@@ -847,35 +865,122 @@ class DemoExecutor:
           * after UNCOVERED_CLOSE_S: _last_resort.
         The time is clock time and is kept on disk: a program that was off for an hour knows the trade was without a stop for an hour."""
         for leg in [g for g in list(self.legs.values()) if g["state"] == "OPEN" and g.get("qty") and g.get("sl_price") and not self._frozen(g)]:
-            rp = leg.get("replacing")
-            if self._covered(leg):
-                if leg.get("uncovered_since") is not None:
-                    self._gap_done(leg, now, "its stop-loss is active again")
-                    self._save()
-                continue
-            if rp and rp.get("stage") == "planned":
-                continue                                                     # the old stop is still the active one
-            first = leg.get("uncovered_since") is None
-            secs = time.time() - float(leg.setdefault("uncovered_since", time.time()))
-            if first:
+            self._guarded(leg, now, "stop-loss watch", self._watch_one)      # (an error in one trade never stops the watch for the others)
+        for key in [k for k in self._stop_seen if k not in self.legs]:
+            self._stop_seen.pop(key)
+
+    def _watch_one(self, leg, now) -> None:
+        rp = leg.get("replacing")
+        if self._covered(leg):
+            if leg.get("uncovered_since") is not None:
+                self._gap_done(leg, now, "its stop-loss is active again")
                 self._save()
-            if not rp:
-                st, body = self._algo_state(leg)
-                if st == "open" and self._same_qty(body.get("quantity"), self._leg_qty(leg)) and not (leg.get("restoring") or {}).get("S"):
-                    leg["protect"]["S"] = "NEW"                              # Binance shows it active: only our record was behind
-                else:
-                    self._repair_stop(leg, now)
-                if self.legs.get(leg["key"]) is not leg or leg["state"] != "OPEN":
-                    continue                                                 # it fired, or the trade is being closed: the exit logic has it
-                if self._covered(leg):
-                    self._gap_done(leg, now, "its stop-loss was put back")
-                    self._save()
-                    continue
-            if secs >= UNCOVERED_ALERT_S and not leg.get("uncovered_alerted"):
-                leg["uncovered_alerted"] = True
-                self._alarm(leg, self._uncovered_text(leg, f"more than {UNCOVERED_ALERT_S:g} seconds"))
-            if secs >= UNCOVERED_CLOSE_S:
-                self._last_resort(leg, now, secs)
+            found = self._stop_look(leg, now)
+            if found == "triggered":
+                return self._repair_stop(leg, now)                           # it fired: booked once, the trade is finished or its rest is closed
+            if found == "open":
+                return self._resize_stop(leg, now)                           # active, but for another quantity than is open of this trade
+            if not found:
+                return None
+        elif rp and rp.get("stage") == "planned":
+            return None                                                      # the old stop is still the active one
+        first = leg.get("uncovered_since") is None
+        secs = time.time() - float(leg.setdefault("uncovered_since", time.time()))
+        if first:
+            self._save()
+        if not rp:
+            st, body = self._algo_state(leg)
+            fresh = leg.get("stop_unconfirmed") is not None and time.time() - float(leg["stop_unconfirmed"]) < UNCONFIRMED_WAIT_S
+            if st == "open" and self._same_qty(body.get("quantity"), self._leg_qty(leg)) and not (leg.get("restoring") or {}).get("S"):
+                leg["protect"]["S"] = "NEW"                                  # Binance shows it active: only our record was behind
+                leg.pop("stop_unconfirmed", None)
+            elif st == "open" and not (leg.get("restoring") or {}).get("S"):
+                self._resize_stop(leg, now)                                  # active, but for another quantity than is open of this trade
+            elif not (fresh and st == "absent"):                             # (accepted a moment ago and not shown yet: waited for, never doubled)
+                self._repair_stop(leg, now)
+            if self.legs.get(leg["key"]) is not leg or leg["state"] != "OPEN":
+                return None                                                  # it fired, or the trade is being closed: the exit logic has it
+            if self._covered(leg):
+                self._gap_done(leg, now, "its stop-loss was put back")
+                self._save()
+                return None
+        if secs >= UNCOVERED_ALERT_S and not leg.get("uncovered_alerted"):
+            leg["uncovered_alerted"] = True
+            self._alarm(leg, self._uncovered_text(leg, f"more than {UNCOVERED_ALERT_S:g} seconds"))
+        if secs >= UNCOVERED_CLOSE_S:
+            self._last_resort(leg, now, secs)
+
+    def _stop_look(self, leg, now) -> str:
+        """The record says this trade is protected. Is that still true on Binance? Asked by the stop's own id every STOP_CHECK_S, so a stop
+        that somebody cancelled by hand, that fired, or that has the wrong quantity is found without waiting for the next account reading.
+        -> "" (as recorded, or not asked this time) | "cancelled" | "triggered" | "open" (active, for another quantity).
+        Cancelled: the time without a stop counts from the last moment it WAS seen active, not from now. "Does not exist" alone is not
+        acted on here: the account reading must show the same (see reconcile_and_repair)."""
+        if leg["protect"].get("S") != "NEW":
+            return ""                                                        # FILLED: retry_pending finishes the trade
+        t, cid = time.time(), leg["ids"]["S"]
+        seen = self._stop_seen.get(leg["key"])
+        if seen is None or seen["cid"] != cid:
+            self._stop_seen[leg["key"]] = dict(cid=cid, seen=t, asked=t)     # placed or confirmed a moment ago (or the program just started)
+            return ""
+        if t - seen["asked"] < STOP_CHECK_S:
+            return ""
+        seen["asked"] = t
+        st, body = self._algo_state(leg)
+        if st == "open" and self._same_qty(body.get("quantity"), self._leg_qty(leg)):
+            seen["seen"] = t
+            return ""
+        if st in ("unknown", "absent"):
+            return ""
+        if st == "cancelled":                                                # gone and never fired: from here on the trade is NOT protected
+            leg["protect"]["S"] = "CANCELLED"
+            leg["uncovered_since"] = seen["seen"]
+            self._note("stop-gone", f"{leg['key']}: its stop-loss {cid} was cancelled on Binance, and not by this program. A new one is placed.")
+            self._save()
+        return st
+
+    def _resize_stop(self, leg, now) -> None:
+        """Its stop-loss is active, but for another quantity than is open of this trade: too much could sell another strategy's share, too
+        little leaves a part without a stop. It is replaced by one of the right size, cancel first (_ensure_protection)."""
+        left = self._leg_qty(leg)
+        ours, why = self._ours(leg, now, left)
+        if ours is None:
+            return self._doubt(leg, now, f"its stop-loss is for the wrong quantity, and {why}")
+        if ours <= TOL:
+            return self._vanished(leg, now)
+        qty = min(left, Decimal(str(round(ours, 8))))
+        if self._ensure_protection(leg, qty):
+            self._calm(leg)
+            return None
+        if leg["protect"]["S"] == "MISSING":                                 # refused: a trade never stays without a stop-loss
+            self._emergency_close(leg, now, "its stop-loss had the wrong quantity and Binance refused a new one")
+        else:
+            self._doubt(leg, now, "its stop-loss had the wrong quantity and the new one is not confirmed yet")
+
+    # ------------------------------------------------------------------ one trade's error never stops the work for the others
+    def _guarded(self, leg, now, what: str, fn) -> None:
+        try:
+            fn(leg, now)
+        except Exception as e:  # noqa: BLE001
+            return self._leg_error(leg, now, what, e)
+        if leg.get("error_alert") == what:                                   # the step that failed has now worked: its alert goes
+            leg.pop("error_alert")
+            if self.legs.get(leg["key"]) is leg and str(leg.get("alert") or "").startswith("CRITICAL " + leg["key"] + ": an internal error"):
+                leg.pop("alert", None)
+                if self.safety is not None:
+                    self.safety.clear_critical(leg["key"])
+            if self.legs.get(leg["key"]) is leg:
+                self._save()
+
+    def _leg_error(self, leg, now, what: str, e: Exception) -> None:
+        """Something unexpected failed for ONE trade. A person is told, new trades stop, and the same step is tried again next cycle."""
+        log.exception("%s: the %s failed (%s)", leg.get("key"), what, type(e).__name__)
+        try:
+            leg["error_alert"] = what
+            self._alarm(leg, f"CRITICAL {leg['key']}: an internal error in the {what} ({type(e).__name__}). The other trades are not affected; "
+                             "this step is tried again at the next cycle. Check the exchange.", "system")
+        except Exception:  # noqa: BLE001  (even the alert failed: the loop must still go on to the other trades)
+            log.exception("%s: the alert for that error could not be raised", leg.get("key"))
 
     def _uncovered_text(self, leg, how_long: str) -> str:
         a = leg.get("alert") or ""
@@ -917,6 +1022,8 @@ class DemoExecutor:
         cc = f"CANCEL-{cid}"
         if self.journal.get(cc) is None:
             self.journal.add(self._rec(self._now(), "cancel_protective", leg, params, "PLANNED") | dict(client_id=cc))
+        leg["cancel_at"] = time.time()                                       # on disk before it is sent: after a crash the time without a stop
+        self._save()                                                         # is counted from here, not from the restart
         try:
             try:
                 self.client.request("DELETE", ALGO, params)
@@ -950,6 +1057,10 @@ class DemoExecutor:
         st = self._settle_stop(leg, now)
         if st == "pending":                                                 # the exchange's own order is executing: never add ours on top
             return self._exit_wait(leg, now, "the stop-loss has fired and Binance does not show yet what it sold")
+        if (st == "cancelled" and leg.get("cancel_at") and leg.get("uncovered_since") is None
+                and time.time() - float(leg["cancel_at"]) >= UNCOVERED_ALERT_S):
+            leg["uncovered_since"] = float(leg["cancel_at"])                # our own cancel, long ago (the program ended before the sale, or the
+            self._save()                                                    # exit order is still working): that time without a stop counts
         left = self._leg_qty(leg)
         if left <= 0:
             if st in ("open", "unknown"):                                   # a leftover stop could sell another trade's share: it must go first
@@ -1019,11 +1130,11 @@ class DemoExecutor:
             return self._exit_wait(leg, now, "the stop-loss has just fired")   # (left behind, it could sell another trade's share)
         if self._closings(leg):                                              # a part is proven: record that part, labelled incomplete
             self._finish(leg, now)
-            return self._halt(f"{key}: only a part of this trade was closed by our own orders, the rest is gone from the exchange", "reconcile")
+            return self._halt(f"{key}: only a part of this trade was closed by our own orders, the rest is gone from the exchange", "unexplained")
         leg["state"] = "UNEXPLAINED"
         leg.setdefault("gone_ms", _ms(now))                                 # first seen gone: nothing after this moment belongs to it any more
         self._save()
-        self._halt(f"{key}: position is gone from the exchange and no order of ours or protective order explains it", "reconcile")
+        self._halt(f"{key}: position is gone from the exchange and no order of ours or protective order explains it", "unexplained")
         if self.safety is not None:
             self.safety.critical(key, f"{key}: position gone without an explanation - check the exchange")
 
@@ -1083,8 +1194,8 @@ class DemoExecutor:
         still open, raise a critical alert, and try again later on a controlled schedule. Never gives up."""
         key, left = leg["key"], self._leg_qty(leg)
         leg["fails"] = leg.get("fails", 0) + 1
-        if left > 0 and leg["protect"].get("S") != "NEW":
-            leg.setdefault("uncovered_since", time.time())                  # the exit cancelled its stop and did not finish (see watch_protection)
+        if left > 0 and leg["protect"].get("S") != "NEW":                   # the exit cancelled its stop and did not finish (see watch_protection)
+            leg.setdefault("uncovered_since", (leg.get("cancel_at") if leg["protect"].get("S") == "CANCELLED" else None) or time.time())
         unsure = any(r["status"] not in ("FINAL", "ABSENT") for r in leg.get("exit_orders") or [])
         if left <= 0:                                                       # our orders say everything was sold: most likely a late position read
             prot = "exit orders report a full fill, so the Binance position read may lag; no protection was placed on it"
@@ -1107,6 +1218,11 @@ class DemoExecutor:
                 if ok:
                     self._gap_done(leg, now, "its stop-loss was put back after a failed exit")
         delay = RETRY_BACKOFF[min(leg["fails"] - 1, len(RETRY_BACKOFF) - 1)]
+        if self._leg_qty(leg) > 0 and not self._covered(leg):               # nothing protects what is left of it: never wait minutes for the next try
+            delay = min(delay, UNPROTECTED_RETRY_S)
+            bare = time.time() - float(leg.get("uncovered_since") or time.time())
+            if bare >= UNCOVERED_ALERT_S:
+                prot += f"; without a stop-loss for {bare:.0f} seconds"
         self._schedule(leg, now, delay)
         self._alarm(leg, f"CRITICAL {key}: exit not completed ({why}). {prot}. Trading halted; retrying in {delay}s.", "exit-failed")
 
@@ -1137,9 +1253,13 @@ class DemoExecutor:
             self._save()
         st, body = self._algo_state(leg)
         if st == "open" and self._same_qty(body.get("quantity"), qty):
+            if leg.pop("stop_unconfirmed", None) is not None:
+                self._save()
             return True
         if st == "open":
             st = self._cancel(leg)                                            # wrong size (after a partial exit): replace it
+            if st == "cancelled":
+                leg.setdefault("uncovered_since", leg.get("cancel_at") or time.time())
         if st in ("triggered", "unknown"):
             return False                                                     # it fired, or may still exist: never add a second one
         if st == "absent" and leg["protect"]["S"] == "NEW" and not missing_confirmed:
@@ -1150,7 +1270,11 @@ class DemoExecutor:
             if attempt:
                 self.sleep(1.0)
             if self._algo_state(leg)[0] == "open":
+                leg.pop("stop_unconfirmed", None)
+                self._save()
                 return True
+        leg["stop_unconfirmed"] = time.time()                                # Binance accepted it and does not show it: that is not "protected"
+        self._save()
         return False
 
     def _restore(self, leg, qty: Decimal) -> bool:
@@ -1167,7 +1291,8 @@ class DemoExecutor:
             leg.setdefault("old_ids", []).append(leg["ids"]["S"])
             leg["ids"]["S"], leg["protect"]["S"] = cid, "NEW"
             leg["restoring"].pop("S", None)
-        elif outcome == "rate_limited":                                      # Binance took nothing: the stop was not refused, it is tried again
+            leg.pop("cancel_at", None)
+        elif outcome in RETRY_OUTCOMES:                                      # Binance took nothing: the stop was not refused, it is tried again
             leg["restoring"].pop("S", None)
             if leg["protect"]["S"] == "NEW":                                 # (the old one is confirmed gone, or we would not be here)
                 leg["protect"]["S"] = "CANCELLED"
@@ -1188,8 +1313,10 @@ class DemoExecutor:
         if st in ("open", "pending", "unknown"):
             return None                                                      # nothing is missing, or it is not known yet (_doubt raises the alert)
         left = self._leg_qty(leg)
-        if leg.get("uncovered_since") is None:                               # Binance says its stop is not active (and did not fire): the watch counts from here
-            leg["uncovered_since"] = time.time()
+        if leg.get("uncovered_since") is None or leg["protect"].get("S") == "NEW":
+            leg.setdefault("uncovered_since", time.time())                   # Binance says its stop is not active (and did not fire): the watch counts from here
+            if leg["protect"].get("S") == "NEW":
+                leg["protect"]["S"] = "CANCELLED"                            # the record says what Binance says: this trade is NOT protected now
             self._save()
         ours, why = self._ours(leg, now, left)
         if ours is None:
@@ -1206,6 +1333,8 @@ class DemoExecutor:
             self._emergency_close(leg, now, "the stop-loss was gone and Binance refused a new one")
         elif self.last_stop_outcome == "rate_limited":
             self._doubt(leg, now, "its stop-loss is missing and Binance is limiting requests; a new one is tried again every cycle")
+        elif self.last_stop_outcome == "not_placed":
+            self._doubt(leg, now, "its stop-loss is missing and Binance did not take a new one (no clear answer, and it is not there); a new one is tried again every cycle")
         else:
             self._doubt(leg, now, "its stop-loss is missing and a new one is not confirmed")
 
@@ -1258,7 +1387,7 @@ class DemoExecutor:
 
     def _replace_cancel(self, leg, now) -> str:
         rp = leg["replacing"]
-        rp["cancel_sent"] = time.time()
+        rp["cancel_sent"] = time.time()                                      # (_cancel saves the record before it sends anything)
         res = self._cancel(leg)
         if res == "unknown":                                                 # no clear answer (timeout, ...): ask what the old stop really is
             st, _ = self._algo_state(leg)
@@ -1308,7 +1437,12 @@ class DemoExecutor:
         if ours <= TOL:
             self._vanished(leg, now)
             return "unsure"
-        if self._replace_new(leg, left):
+        placed = self._replace_new(leg, left)
+        if not placed and not (leg.get("restoring") or {}).get("S") and self.last_stop_outcome == "ok":
+            st, body = self._algo_state(leg)                                 # accepted, not seen active in time: one more look before the trade is closed
+            placed = st == "open" and self._same_qty(body.get("quantity"), left)
+        if placed:
+            leg.pop("stop_unconfirmed", None)
             p = self.book.positions.get(key)
             if p is not None and self._is_book_position(key, leg["ids"]["E"]):
                 p["sl"] = float(leg["sl_price"])
@@ -1326,12 +1460,15 @@ class DemoExecutor:
             log.info("%s: stop-loss moved %s -> %s", key, rp["old_price"], rp["new_price"])
             if short:                                                        # protected again, but the records and Binance still disagree
                 self._alarm(leg, f"CRITICAL {key}: Binance shows only {_fmt(left)} of its {_fmt(full)}. Its stop-loss was put back for {_fmt(left)}, "
-                                 "so it is protected again. A person must find out where the rest went. Check the exchange.", "reconcile")
+                                 "so it is protected again. A person must find out where the rest went. Check the exchange.", "unexplained")
             return "replaced"
         if (leg.get("restoring") or {}).get("S"):                            # sent, no answer, and a lookup does not settle it either
             return self._replace_alert(leg, now, "the new stop-loss was sent but Binance does not say whether it exists; the old one is cancelled")
         if self.last_stop_outcome == "rate_limited":                         # not refused: the plan stays on disk and the next cycle places it
             return self._replace_alert(leg, now, "Binance is limiting requests and did not take the new stop-loss; the old one is cancelled, "
+                                                 "and the new one is tried again every cycle")
+        if self.last_stop_outcome == "not_placed":                           # no clear answer, and Binance says twice that it is not there: the same
+            return self._replace_alert(leg, now, "Binance gave no clear answer and the new stop-loss is not there; the old one is cancelled, "
                                                  "and the new one is tried again every cycle")
         st = self._settle_stop(leg, now)
         if st == "settled":                                                  # the new stop fired at once
@@ -1367,7 +1504,7 @@ class DemoExecutor:
     def resume_replacements(self, now) -> None:
         """A replacement that was interrupted (program ended, Binance did not answer) is carried on from what is on disk. Every cycle and at start."""
         for leg in [g for g in list(self.legs.values()) if g.get("replacing") and g["state"] == "OPEN" and not self._frozen(g)]:
-            self._resume_replace(leg, now)
+            self._guarded(leg, now, "stop-loss replacement", self._resume_replace)
 
     def _resume_replace(self, leg, now) -> str:
         if leg["replacing"]["stage"] != "planned":
@@ -1387,12 +1524,23 @@ class DemoExecutor:
         self.watch_protection(now)
         for leg in list(self.legs.values()):
             if leg["state"] == "OPEN" and leg["protect"].get("S") == "FILLED" and not self._frozen(leg):
-                self._after_stop(leg, now)
-        for leg in [g for g in self.legs.values() if g["state"] == "CLOSING" and not self._frozen(g)]:
+                self._guarded(leg, now, "booking of a fired stop-loss", self._after_stop)
+        for leg in [g for g in list(self.legs.values()) if g["state"] == "CLOSING" and not self._frozen(g)]:
             nt = leg.get("next_try")
             if nt and pd.Timestamp(now) < pd.Timestamp(nt):
                 continue
-            self._exit_leg(leg, now)
+            self._guarded(leg, now, "exit", self._exit_leg)
+
+    def needs_look(self) -> bool:
+        """Is there a trade that should not wait a whole cycle for the next look: one that has no active stop-loss on Binance (its stop is
+        being moved, was cancelled, or an exit cancelled it and did not finish)? The monitor then looks every few seconds for the first
+        FAST_LOOK_S of that time (Monitor.run_forever), so the 10-second alert and the 60-second last resort come close to on time."""
+        t = time.time()
+        for g in self.legs.values():
+            if g["state"] in ("OPEN", "CLOSING") and g.get("qty") and not self._frozen(g) and g.get("uncovered_since") is not None \
+                    and t - float(g["uncovered_since"]) < FAST_LOOK_S:       # (a problem that lasts is looked at every cycle, not in a tight loop)
+                return True
+        return False
 
     # ------------------------------------------------------------------ what really happened, from Binance's own trade records
     def _fills(self, sym, order_id, expect_qty: float | None = None, tries: int = 4):
@@ -1499,7 +1647,7 @@ class DemoExecutor:
         if self._is_book_position(leg["key"], leg["ids"]["E"]):              # exchange did it first: bring the book in line
             self.book.external_close(leg["key"], pd.Timestamp(now), r["exit_px"] or entry["px"] or leg["ref_price"], trade["reason"])
         if over > 0:                                                         # must be impossible; if it ever happens a person must know at once
-            self._halt(f"{leg['key']}: its orders sold {_fmt(over)} more than it owned; another trade on {leg['symbol']} may be smaller now", "reconcile")
+            self._halt(f"{leg['key']}: its orders sold {_fmt(over)} more than it owned; another trade on {leg['symbol']} may be smaller now", "unexplained")
         log.info("closed %s: %s net %s (%s)", leg["key"], trade["reason"], trade["net_pnl"], r["source"])
 
     def _is_book_position(self, key, entry_id) -> bool:
@@ -1638,7 +1786,7 @@ class DemoExecutor:
                 continue
             if have + TOL < float(body["executedQty"]):                     # closed by someone else meanwhile: a stop now could sell another trade's share
                 leg.update(state="UNEXPLAINED", gone_ms=_ms(now))
-                self._alarm(leg, f"{key}: the entry filled but its position is no longer on the exchange", "reconcile")
+                self._alarm(leg, f"{key}: the entry filled but its position is no longer on the exchange", "unexplained")
                 continue
             log.warning("%s: finishing an interrupted entry", key)
             try:
@@ -1716,7 +1864,9 @@ class DemoExecutor:
                 self.book.positions[key] = dict(leg["book_pos"])
                 self._adopt(self.book.positions[key], leg)                   # real fill price, quantity, stop and time
         self.book.save()
-        view = {k: dict(symbol=g["symbol"], pside=g["pside"], qty=_fmt(self._leg_qty(g)), ids=g["ids"], also=list((g.get("restoring") or {}).values()))
+        view = {k: dict(symbol=g["symbol"], pside=g["pside"], qty=_fmt(self._leg_qty(g)), ids=g["ids"], also=list((g.get("restoring") or {}).values()),
+                        sl=g.get("sl_price"), moving=bool(g["state"] != "OPEN" or g.get("replacing") or (g.get("restoring") or {}).get("S")
+                                                           or g["protect"].get("S") != "NEW"))
                 for k, g in self.legs.items() if g["state"] in ("OPEN", "CLOSING") and g.get("qty")}
         rec = reconcile(view, ex, expect_on_exchange=True, now=now, known_ids={r["client_id"] for r in self.journal.records}, unsettled=moving)
         for f in rec.findings:
@@ -1725,7 +1875,15 @@ class DemoExecutor:
             if f.kind == "missing_protection":
                 leg = self.legs.get(f.data["leg"])
                 if leg and leg["state"] == "OPEN" and leg.get("sl_price") and not self._frozen(leg):   # no price yet: finish_interrupted_entries does it
-                    self._repair_stop(leg, now)
+                    self._guarded(leg, now, "repair of a missing stop-loss", self._repair_stop)
+            elif f.kind == "wrong_protection_size":
+                leg = self.legs.get(f.data["leg"])
+                if leg and leg["state"] == "OPEN" and leg["protect"].get("S") == "NEW" and not leg.get("replacing") and not self._frozen(leg):
+                    self._guarded(leg, now, "repair of a stop-loss with the wrong quantity", self._resize_stop)
+            elif f.kind == "wrong_protection_price":
+                leg = self.legs.get(f.data["leg"])
+                if leg and not self._frozen(leg):
+                    self._alarm(leg, f"CRITICAL {f.text}. It was not touched: a person must find out which price is right. Check the exchange.", "protection")
             elif f.kind == "missing_position":
                 for leg in [g for g in self._sharing(f.data["symbol"], f.data["pside"]) if g["state"] == "OPEN"]:
                     ours, _ = self._ours(leg, now, self._leg_qty(leg))               # looked at again now: the reading may have been a moment too early

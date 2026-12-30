@@ -255,6 +255,22 @@ does show, never for more, and Binance refusing that stop closes the trade at ma
 or a stop that was sent and never confirmed), no order is sent and the alert repeats with the time. A time of 10 seconds or more is written into the safety
 events. See `tests/test_s1_stop_watch.py`.
 
+What the watch does not take on trust (`tests/test_s7_stop_watch_gaps.py`, `tests/test_s7_account_check.py`):
+
+* **A stop cancelled by hand.** Every 20 seconds each stop is looked up by its own id. One that Binance shows as cancelled counts as missing from the
+  moment it was last seen, so the alert and the repair do not wait for the next account comparison.
+* **Speed.** While any trade is without a stop, the stops are looked at every 5 seconds instead of every 20 (for at most 5 minutes per trade).
+* **A stop of the wrong size or price.** The account comparison checks both. Wrong size: the stop is replaced by one of the right size, cancel first.
+  Wrong price: nothing is sent, trading halts and a person decides.
+* **A stop Binance accepted and then did not show.** It does not count as protection. It is waited for 15 seconds, then placed again.
+* **"Not there."** One answer "no such order" is not believed; Binance is asked a second time, 2 seconds later. A new stop that got no clear answer and
+  is not there is placed again every cycle; the trade is not closed for it.
+* **A trade that is being closed** and has no stop any more is retried at least every 15 seconds, and the alert says how long it has had no stop.
+* **An error inside the program** while one trade is handled stops only that trade's step: a critical alert, no new trades, and the other trades are
+  still watched, repaired and closed.
+* **What cannot be explained** (a trade gone from Binance with no order of ours behind it) halts trading with its own source, `unexplained`. No clean
+  comparison clears it; a person does. Such a trade no longer counts toward the 1,600 USDT total.
+
 **An unclear answer from Binance is never read as "refused".** Two kinds of answer look like a refusal and are not one (`src/live/demo.py`). "Not confirmed
 in time" (HTTP 408, or codes -1000, -1001, -1006, -1007): Binance may have carried the order out, so it is looked up by its own id and never sent a second
 time; while the lookup is impossible, nothing more is sent for that trade. "Too many requests" (HTTP 429 or 418, codes -1003, -1015): Binance took nothing,

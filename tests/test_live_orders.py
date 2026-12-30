@@ -245,7 +245,7 @@ class FakeExchange:
                 shown = self._stale
             return ok([dict(symbol=s, positionSide=ps, positionAmt=str(v)) for (s, ps), v in shown.items()])
         if path == "/fapi/v1/openAlgoOrders":
-            return ok([dict(clientAlgoId=c, symbol=a["symbol"], positionSide=a["positionSide"], algoId=a["algoId"],
+            return ok([dict(clientAlgoId=c, symbol=a["symbol"], positionSide=a["positionSide"], algoId=a["algoId"], quantity=a["quantity"],
                             triggerPrice=a["triggerPrice"], algoStatus=a["algoStatus"]) for c, a in self.algos.items()
                        if a["algoStatus"] == "NEW"])
         if path == "/fapi/v1/openOrders":
@@ -269,8 +269,8 @@ class FakeExchange:
 
     def state(self):
         return dict(positions={k: v for k, v in self.positions.items() if v},
-                    algo=[dict(clientAlgoId=c, symbol=a["symbol"], positionSide=a["positionSide"]) for c, a in self.algos.items()
-                          if a["algoStatus"] == "NEW"], open_orders=[])
+                    algo=[dict(clientAlgoId=c, symbol=a["symbol"], positionSide=a["positionSide"], quantity=a.get("quantity"),
+                               triggerPrice=a.get("triggerPrice")) for c, a in self.algos.items() if a["algoStatus"] == "NEW"], open_orders=[])
 
 
 # ====================================================================== rig

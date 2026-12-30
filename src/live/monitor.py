@@ -25,6 +25,7 @@ from .venue import DEMO, VenuePrices
 
 log = logging.getLogger("live.monitor")
 AI_LOOK_SECONDS = 1.0              # while an answer of the advisor is awaited, look for it this often between two cycles
+WATCH_LOOK_SECONDS = 5.0           # while a trade has no stop-loss on Binance, it is looked at this often between two cycles
 
 
 def _fmt_hold(hours: float) -> str:
@@ -174,14 +175,41 @@ class Monitor:
         while not stop.is_set():
             self.cycle()
             end = time.monotonic() + self.s.poll_seconds
+            watch_at = time.monotonic() + WATCH_LOOK_SECONDS
             while not stop.is_set():
                 left = end - time.monotonic()
                 if left <= 0:
                     break
-                busy = self._ai_busy()
-                stop.wait(min(AI_LOOK_SECONDS, left) if busy else left)
-                if busy and not stop.is_set():
+                busy, bare = self._ai_busy(), self._watch_busy()
+                waits = [left] + ([AI_LOOK_SECONDS] if busy else []) + ([max(watch_at - time.monotonic(), 0.05)] if bare else [])
+                stop.wait(min(waits))
+                if stop.is_set():
+                    break
+                if busy:
                     self._ai_look()
+                if bare and time.monotonic() >= watch_at:
+                    self._watch_look()
+                    watch_at = time.monotonic() + WATCH_LOOK_SECONDS
+
+    def _watch_busy(self) -> bool:
+        """Does a trade of ours have no stop-loss on Binance right now (see DemoExecutor.needs_look)? Reads memory only."""
+        try:
+            return self.executor is not None and (self.startup is None or self.startup.manages) and self.executor.needs_look()
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _watch_look(self) -> None:
+        """Between two cycles, while a trade has no stop-loss: the executor's own careful steps for stops and unfinished exits, and nothing
+        else. No signal is read and no trade is opened here. The cycle is 20 seconds long; without this the 10-second alert could come
+        after 30 seconds and the 60-second last resort after 80. Whatever goes wrong is shown and the loop goes on."""
+        try:
+            if self._startup_ok():
+                self.executor.retry_pending(self.clock())
+        except Exception as e:  # noqa: BLE001
+            from .settings import redact
+
+            self.last_cycle_error = redact(f"{type(e).__name__}: {e}")[:200]
+            log.exception("the look at a trade without a stop-loss failed (the next cycle goes on as usual)")
 
     def reconcile_age(self) -> float | None:
         """Seconds (by the stopwatch) since the exchange reading behind the last reconciliation was started. None = not known."""

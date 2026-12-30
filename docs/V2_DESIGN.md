@@ -72,8 +72,9 @@ never add up to more than the open position. The price of that rule: for a momen
 | Cancel has no clear answer, old stop still active | Gives up; the old stop stays at its old price |
 | Cancel has no clear answer, lookup fails too | Sends nothing, alert; asks again every cycle |
 | Old stop fired (in full or in part) before or during the cancel | Books its fill once, places no new stop, closes only the rest of this trade |
-| New stop refused, or accepted and then not found | Closes this trade at market, its own quantity only |
-| New stop answered with "not confirmed in time" (HTTP 408, or Binance codes -1000, -1001, -1006, -1007) | Not a refusal. The stop is looked up by its own id: there = taken over; not there = handled as not placed; lookup fails = nothing more is sent, alert |
+| New stop refused | Closes this trade at market, its own quantity only |
+| New stop accepted and then not found | Looked up once more just before closing: there = taken over; still not there = closes this trade at market, its own quantity only |
+| New stop answered with "not confirmed in time" (HTTP 408, or Binance codes -1000, -1001, -1006, -1007) | Not a refusal. The stop is looked up by its own id: there = taken over; not there (asked twice, 2 seconds apart) = the trade is NOT closed, alert, placed again every cycle; lookup fails = nothing more is sent, alert |
 | New stop not taken because Binance limits requests (HTTP 429 or 418, codes -1003, -1015) | Not a refusal. The trade is NOT closed; the alert says so and the stop is placed again every cycle |
 | New stop sent, no answer, lookup fails | Sends nothing more, alert; takes the stop over once Binance shows it |
 | Position unreadable or smaller than our records | Sends nothing, alert (after the cancel the alert says the trade has no stop) |
@@ -82,6 +83,24 @@ never add up to more than the open position. The price of that rule: for a momen
 
 Not confirmed on the demo exchange: how long the moment without a stop really lasts (cancel answer, two questions, new stop), and how Binance
 answers each of these requests. While the machine is off in that moment, the trade has no stop until the program runs again.
+
+The watch on a trade without a stop (`watch_protection`, `_watch_one`, `_stop_look` in `src/live/executor.py`; fake exchange only):
+
+| What is watched | How |
+|---|---|
+| A stop that is recorded as active | Looked up by its own id every 20 seconds (`STOP_CHECK_S`). Cancelled = missing since it was last seen; fired = booked; wrong quantity = replaced, cancel first; no answer = nothing is done on it |
+| How often | Every cycle (20 s). While a trade is without a stop: every 5 s (`WATCH_LOOK_SECONDS` in `src/live/monitor.py`), for at most 5 minutes per trade |
+| "No such order" | Believed only when Binance says it twice, 2 seconds apart (`_resolve`) |
+| A stop accepted and not shown after five looks | Not counted as protection (`stop_unconfirmed`); waited for 15 seconds, then placed again |
+| The account comparison | Also compares the quantity and the price of every stop (`wrong_protection_size`: repaired; `wrong_protection_price`: halt, a person decides) |
+| A trade that is closing and has no stop | Its exit is retried at least every 15 seconds; the time without a stop is in the alert |
+| The time between our own cancel and what follows | Written to disk before the cancel is sent (`cancel_at`), so a program that ends in between still counts it |
+| An error in the program for one trade | Caught per trade (`_guarded`): critical alert, halt "system", the other trades are still handled |
+| A trade or a part of it gone without an order of ours | Halt with source `unexplained`: only a person clears it. The trade no longer counts toward the total limit |
+
+Left as it was, on purpose: the last resort (after 60 seconds a smaller stop for what Binance shows, and a market close when that is refused) acts
+only when Binance answers. While Binance does not answer, the program cannot know whether a stop exists, and a second stop or a blind market order
+could sell another strategy's share. It alerts and asks again.
 
 ## 5. Shared positions: whose quantity is it? - BUILT
 
