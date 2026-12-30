@@ -23,6 +23,7 @@ def load(monkeypatch, written):
     monkeypatch.setattr(m, "DemoClient", FakeClient)
     monkeypatch.setattr(m, "write_arm", lambda d, a: written.append(a))
     monkeypatch.setattr(m, "initialized", lambda d: True)
+    monkeypatch.setattr(m, "not_ready", lambda client, capital, symbols: [])      # the readiness check has its own tests (test_s3_ten_coins)
     return m
 
 

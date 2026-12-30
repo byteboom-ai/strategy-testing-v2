@@ -35,17 +35,33 @@ class SymbolRules:
     step: Decimal
     min_qty: Decimal
     min_notional: Decimal
+    max_qty: Decimal | None = None          # the largest MARKET order Binance takes for this coin (None = not given)
 
     @classmethod
     def from_exchange_info(cls, info: dict) -> dict[str, "SymbolRules"]:
+        """The size rules of every trading perpetual. Version 2 sends MARKET orders only, and Binance may give those their own size rules
+        (MARKET_LOT_SIZE) beside the general ones (LOT_SIZE): the stricter of the two is kept. A coin whose rules cannot be understood is
+        left out, which makes it not tradable."""
         out = {}
         for x in info.get("symbols", []):
             if x.get("status") != "TRADING" or x.get("contractType") != "PERPETUAL":
                 continue
             f = {fl["filterType"]: fl for fl in x["filters"]}
             try:
-                out[x["symbol"]] = cls(x["symbol"], Decimal(f["PRICE_FILTER"]["tickSize"]), Decimal(f["LOT_SIZE"]["stepSize"]),
-                                       Decimal(f["LOT_SIZE"]["minQty"]), Decimal(f.get("MIN_NOTIONAL", {}).get("notional", "0")))
+                lot, mkt = f["LOT_SIZE"], f.get("MARKET_LOT_SIZE") or {}
+                step, min_qty = Decimal(lot["stepSize"]), Decimal(lot["minQty"])
+                m_step, m_min = Decimal(str(mkt.get("stepSize") or "0")), Decimal(str(mkt.get("minQty") or "0"))
+                if m_step > 0 and m_step != step:
+                    big, small = max(step, m_step), min(step, m_step)
+                    if big % small != 0:
+                        continue                                        # two steps that do not fit into each other: not understood
+                    step = big
+                tops = [Decimal(str(v)) for v in (lot.get("maxQty"), mkt.get("maxQty")) if v not in (None, "")]
+                tops = [v for v in tops if v > 0]
+                if not (step > 0 and Decimal(f["PRICE_FILTER"]["tickSize"]) > 0):
+                    continue
+                out[x["symbol"]] = cls(x["symbol"], Decimal(f["PRICE_FILTER"]["tickSize"]), step, max(min_qty, m_min),
+                                       Decimal(f.get("MIN_NOTIONAL", {}).get("notional", "0")), min(tops) if tops else None)
             except Exception:  # noqa: BLE001
                 continue
         return out
@@ -177,7 +193,7 @@ class DryRunBroker:
         qty = r.qty_down(p["notional"] / price)
         notional = float(qty) * price
         checks = dict(min_qty=bool(qty >= r.min_qty), min_notional=bool(Decimal(repr(notional)) >= r.min_notional),
-                      step_ok=bool(qty % r.step == 0))
+                      step_ok=bool(qty % r.step == 0), max_qty=bool(r.max_qty is None or qty <= r.max_qty))
         marks = self.marks() if callable(self.marks) else self.marks      # live callers pass a function: fresh each time
         mark = marks.get(sym)
         checks["mark_deviation_ok"] = True if mark is None else abs(price / mark - 1) <= MAX_MARK_DEVIATION
@@ -186,7 +202,7 @@ class DryRunBroker:
         avail = self.available_margin() if callable(self.available_margin) else self.available_margin
         checks["margin_ok_real_account"] = None if avail is None else avail >= need
         checks["margin_ok_assumed_equity"] = self.assumed_equity >= need
-        hard = [k for k in ("min_qty", "min_notional", "step_ok", "mark_deviation_ok") if not checks[k]]
+        hard = [k for k in ("min_qty", "min_notional", "step_ok", "max_qty", "mark_deviation_ok") if not checks[k]]
         side, pside = ("BUY", "LONG") if d > 0 else ("SELL", "SHORT")
         close_side = "SELL" if d > 0 else "BUY"
         slp = r.price_round(p["sl"])

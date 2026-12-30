@@ -610,3 +610,50 @@ Each step is a config change and a restart. Go on only when the step before look
    reason, and that the trade was closed when the rule says so.
 
 Stop at any surprise: `python scripts/emergency_stop.py halt`, then read `decisions.jsonl`, `actions.jsonl` and `hold.jsonl`.
+
+## 15. All ten coins - PREPARED, tested on the fake exchange only; armed coins unchanged (BTC, ETH)
+
+Nine of the ten strategies' trades are on BTC and ETH. The eight newer coins (BNB, XRP, SOL, ADA, DOGE, LINK, LTC, AVAX) are traded by
+one strategy only, Top-3 coins, which puts a third of its capital into each of three coins.
+
+**What decides whether a coin is traded.** The order code (`src/live/orders.py`) has always accepted the ten coins. The real switch is
+`state_v2/ARMED.json`: a coin that is not listed there gets no order. That file lists BTCUSDT and ETHUSDT and was not changed.
+
+**Ready or not** (`src/live/readiness.py`, read-only). A coin is ready when all of this holds:
+
+| Check | Expected | Why |
+|---|---|---|
+| Position mode | hedge | every order names its side (LONG / SHORT) |
+| Multi-assets mode | off | only the USDT balance is counted as margin |
+| Leverage | 1x | the sizes and the margin check assume it |
+| Margin type | ISOLATED | what BTC and ETH use; nothing else was ever tested on the demo |
+| Size rules | known | quantity step, price step, smallest and largest order |
+| Demo price | available | needed for the size and for the 1% price comparison |
+| Order size | inside Binance's limits | for a full-size order and for a third of it |
+
+The same check is used in three places:
+1. `python scripts/coin_readiness.py`: the report for a person. It sends nothing, changes nothing and writes no file.
+2. `python scripts/arm_execution.py arm`: refuses a coin that is not ready, and then writes nothing.
+3. The running bot, just before every new trade (`_plan` in `src/live/executor.py`): the three settings are read from Binance again.
+   A setting that differs, or a read that fails, blocks that trade and nothing is sent. Only new trades are concerned: stop-losses,
+   exits and close-all never wait for it.
+
+**Not decided here.** In December 2026 the demo account showed BNB, LTC and AVAX with margin type CROSSED and the other seven with
+ISOLATED. Version 2 has no code that can change a margin type, and none was added. Until a person changes those three on Binance, or
+decides that CROSSED is acceptable (then `EXPECTED_MARGIN_TYPE` is the one line to change, with tests), they stay not ready.
+
+**Size rules.** Binance can give market orders their own rules (`MARKET_LOT_SIZE`) next to the general ones (`LOT_SIZE`). Version 2
+sends market orders only, so `SymbolRules.from_exchange_info` keeps the stricter of the two and also the largest order allowed. Rules
+it cannot understand leave the coin out, which makes it not tradable. Rounding is always down: a trade can be smaller than planned,
+never larger. With whole-coin steps that can matter: 66.67 USDT of AVAX at about 31 USDT is 2 coins, about 6% less than planned.
+
+**The stop-loss.** Its price is rounded to the coin's price step. An entry whose stop would sit closer than two price steps to the
+entry price is blocked before anything is sent. With stops of 1.5 ATR this does not happen on any of the ten coins; it is a guard.
+
+**Total size.** With 200 USDT per strategy the eight trading strategies need about 1,600 USDT when all are in a trade, and Pairs
+trading can need more because it holds two coins. The armed total limit is 1,600: with everything on at once the last trade is
+blocked by the limit. Raising the limit is a person's decision.
+
+**Tested** (`tests/test_s3_ten_coins.py`, fake exchange with the real rules of the ten coins): a long and a short trade on every
+coin (quantity, smallest order, stop price and side, moving the stop, signal exit, a stop that fires, a refused stop, close-all),
+the settings check, the size rules, the readiness report and arming. **Not tested:** a real demo order on any of the eight newer coins.

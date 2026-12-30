@@ -35,6 +35,7 @@ from .execution import Journal, SymbolRules, _fmt, client_ids
 from .orders import ALGO, FUNDING_RATE, INCOME, ORDER, TRADES, ExecutionDisabled, InvalidOrder, OrderClient
 from .demo import DemoError
 from .instance import initialized
+from .readiness import entry_blocks
 from .safety import SafetyGuard, flatten_plan, reconcile  # noqa: F401
 from .tradedb import DB_FILE, TradeDB
 from .fsutil import replace_with_retry, set_aside
@@ -189,9 +190,10 @@ SETTLE_SECONDS = 5.0
 
 class DemoExecutor:
     def __init__(self, folder: Path, cfg, rules: dict[str, SymbolRules], client_factory, state_dir: Path,
-                 safety: SafetyGuard | None = None, marks=None, sleep=time.sleep, name: str = "exec"):
+                 safety: SafetyGuard | None = None, marks=None, sleep=time.sleep, name: str = "exec", settings_check: bool = False):
         self.folder, self.state_dir, self.cfg, self.rules = Path(folder), Path(state_dir), cfg, rules
         self.safety, self.marks, self.sleep = safety, marks, sleep
+        self.settings_check = settings_check       # before a new trade: hedge mode, 1x leverage and the tested margin type are read from Binance
         self.journal = Journal(self.folder / f"{name}_journal.json", mode="demo-orders")
         self.legs_path = self.folder / f"{name}_legs.json"
         self.legs: dict[str, dict] = {}
@@ -510,6 +512,10 @@ class DemoExecutor:
         checks.update(notional=round(notional, 2), qty=_fmt(qty))
         if qty < r.min_qty or Decimal(repr(notional)) < r.min_notional:
             blocked.append("below the symbol's minimum size")
+        if r.max_qty is not None and qty > r.max_qty:
+            blocked.append("above the symbol's largest market order")
+        if p.get("sl") and abs(Decimal(repr(price)) - Decimal(repr(float(p["sl"])))) < 2 * r.tick:
+            blocked.append("the stop-loss would be closer than two price steps of this coin")
         if notional > arm.max_order_notional:
             blocked.append(f"notional {notional:.2f} above the per-order cap {arm.max_order_notional:.2f}")
         if self.total_open_notional() + notional > arm.max_total_notional:
@@ -528,6 +534,10 @@ class DemoExecutor:
             blocked.append("available margin could not be read")
         elif avail < need:
             blocked.append(f"insufficient margin ({avail:.2f} available, {need:.2f} needed)")
+        if self.settings_check and not blocked:                         # last, and only for an order that would otherwise go out: three GETs
+            found = entry_blocks(self.client, sym)
+            checks.update(account_settings="as tested" if not found else "NOT as tested")
+            blocked += found
         return dict(blocked=blocked, checks=checks, qty=_fmt(qty))
 
     def _complete_entry(self, leg, body, now) -> None:
@@ -1794,4 +1804,4 @@ def maybe_build_executor(settings, rules, safety, marks=None, transport=None, fo
     def factory(gate):
         return OrderClient(settings, gate, transport=transport)
 
-    return DemoExecutor(folder, ExecConfig(), rules, factory, settings.state_dir, safety, marks=marks)
+    return DemoExecutor(folder, ExecConfig(), rules, factory, settings.state_dir, safety, marks=marks, settings_check=True)

@@ -5,7 +5,9 @@
     python scripts/arm_execution.py disarm          no new trades; open trades are still managed and closed by the running bot
 
 Arming reads the demo futures equity (read-only), fixes the size per strategy at equity / 9, and records the baseline for P&L.
-It refuses if the futures wallet is empty or Version 2's first-start account check has not passed yet. It does not transfer funds or change any account setting.
+It refuses if the futures wallet is empty, if Version 2's first-start account check has not passed yet, or if one of the coins is not
+ready (hedge mode, leverage 1x, margin type ISOLATED, order size within Binance's limits: the same read-only check as
+scripts/coin_readiness.py). It does not transfer funds or change any account setting.
 """
 import sys
 from pathlib import Path
@@ -14,6 +16,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from src.live import readiness  # noqa: E402
 from src.live.demo import DemoClient  # noqa: E402
 from src.live.demo_setup import SYMBOLS  # noqa: E402
 from src.live.executor import ArmState, disarm, load_arm, unfinished_trades, write_arm  # noqa: E402
@@ -23,6 +26,11 @@ from src.live.settings import LiveSettings  # noqa: E402
 
 def opt(argv, name, default=None):
     return argv[argv.index(name) + 1] if name in argv else default
+
+
+def not_ready(client, capital: float, symbols) -> list[str]:
+    """Why these coins may not be armed (read-only). Empty = all are set up the way Version 2 was tested."""
+    return readiness.refusals(readiness.check(client, capital, symbols), symbols)
 
 
 def main(argv) -> int:
@@ -56,7 +64,8 @@ def main(argv) -> int:
         if not initialized(s.state_dir):
             print("Not armed: the first-start check has not passed yet. Start Version 2 once with its demo keys: python scripts/run_live.py")
             return 1
-        acct = DemoClient(s)._signed("futures", "/fapi/v2/account")
+        client = DemoClient(s)
+        acct = client._signed("futures", "/fapi/v2/account")
         row = next((a for a in acct.get("assets") or [] if a.get("asset") == "USDT"), None)   # USDT settlement balance only
         if row is not None:
             equity = float(row.get("walletBalance", 0)) + float(row.get("unrealizedProfit", 0))
@@ -74,6 +83,13 @@ def main(argv) -> int:
             if not 10 <= cap <= equity / 9:
                 print(f"--capital-per-strategy must be a number between 10 and {equity / 9:,.2f} (equity / 9).")
                 return 2
+        why = not_ready(client, cap, syms)
+        if why:
+            print("Not armed: not every coin is ready. Nothing was changed.")
+            for w in why:
+                print("  -", w)
+            print("The whole picture: python scripts/coin_readiness.py")
+            return 1
         arm = ArmState(symbols=syms, max_order_notional=float(opt(argv, "--max-order-notional", round(cap * 1.05, 2))),
                        max_total_notional=float(opt(argv, "--max-total-notional", round(equity, 2))), baseline_equity=round(equity, 2),
                        capital_per_strategy=round(cap, 2), armed_at=pd.Timestamp.now(tz="UTC").isoformat())
