@@ -22,8 +22,15 @@ CC_TOKEN_NAME = "V2_CLAUDE_CODE_OAUTH_TOKEN"               # a Claude subscripti
 AI_PROVIDER_NAME = "V2_AI_PROVIDER"                        # optional: which door real mode uses (not a secret); wins over the settings file
 AI_MODE_NAME = "V2_AI_MODE"                                # optional: off, mock or real; wins over the settings file. A server is set this way.
 AI_EXECUTE_NAME = "V2_AI_EXECUTE"                          # optional: exactly "true" or "false"; wins over [ai] execute. Its own switch, so that
-#                                                            turning the advisor on never turns acting on with it. Staying past 24 hours
-#                                                            ([hold] extension_enabled) has no such name: it is set in the file only.
+#                                                            turning the advisor on never turns acting on with it.
+HOLD_EXTENSION_NAME = "V2_HOLD_EXTENSION"                  # optional: exactly "true" or "false"; wins over [hold] extension_enabled. A third
+#                                                            switch of its own: acting (stop, exit) never brings staying past 24 hours with
+#                                                            it. The conditions of an extension ([hold] min_profit and the rest) are
+#                                                            settings of the file only.
+TIME_LIMIT_NAME = "V2_TIME_LIMIT"                          # optional: exactly "true" or "false"; wins over [hold] time_limit_enabled.
+#                                                            false = DEMO trades are not closed at 24 hours at all: the stop-loss, the
+#                                                            strategy's exit signal or a checked EXIT ends them. The paper record keeps
+#                                                            the 24-hour close, so the two can be compared.
 SECRET_NAMES = ("V2_BINANCE_DEMO_API_KEY", "V2_BINANCE_DEMO_API_SECRET", AI_TOKEN_NAME, AI_KEY_NAME, DASH_PASSWORD_NAME, CC_TOKEN_NAME)
 DEFAULT_PORT, V1_PORT = 8766, 8765
 DEFAULT_STATE_DIR = "state_v2"
@@ -316,6 +323,7 @@ class HoldConfig:
     """Staying in a trade past the normal 24-hour limit. Only ever with a fresh, checked decision of the real advisor for each period,
     and never past `absolute_max_hours`. Off = every trade is closed at the normal limit, as before."""
     extension_enabled: bool = False
+    time_limit_enabled: bool = True          # False = demo trades have NO 24-hour close (rule B of the holding study). Nothing to extend then
     min_profit: float = 0.02                 # price return from the real fill price that an extended trade must have, and keep
     period_hours: float = 4.0                # one extension lasts this long; then a new decision is needed
     review_lead_minutes: float = 45.0        # the advisor is asked this long before a limit is reached
@@ -338,7 +346,13 @@ class HoldConfig:
         on = m.get("extension_enabled", d.extension_enabled)
         if not isinstance(on, bool):
             raise ValueError(f"config [hold] extension_enabled = {on!r}: must be true or false")
-        out = cls(extension_enabled=on, min_profit=num("min_profit", 0.0001, 0.5), period_hours=num("period_hours", 0.5, 24),
+        limit = m.get("time_limit_enabled", d.time_limit_enabled)
+        if not isinstance(limit, bool):
+            raise ValueError(f"config [hold] time_limit_enabled = {limit!r}: must be true or false")
+        if on and not limit:
+            raise ValueError("config [hold]: extension_enabled = true and time_limit_enabled = false cannot both be set. Without a time limit "
+                             "there is nothing to extend: choose one (V2_HOLD_EXTENSION and V2_TIME_LIMIT on a server)")
+        out = cls(extension_enabled=on, time_limit_enabled=limit, min_profit=num("min_profit", 0.0001, 0.5), period_hours=num("period_hours", 0.5, 24),
                   review_lead_minutes=num("review_lead_minutes", 5, 240), decision_max_age_minutes=num("decision_max_age_minutes", 1, 240),
                   absolute_max_hours=num("absolute_max_hours", 1, 720))
         if out.absolute_max_hours < normal_limit:
@@ -446,7 +460,8 @@ class LiveSettings:
             ai=(ai := AIConfig.from_config({**(cfg.get("ai") or {}),
                                             **{k: v for k, v in (("provider", e("AI_PROVIDER").strip().lower()), ("mode", e("AI_MODE").strip().lower())) if v},
                                             **_true_or_false("execute", AI_EXECUTE_NAME, e("AI_EXECUTE"))})),
-            hold=HoldConfig.from_config(cfg.get("hold")),
+            hold=HoldConfig.from_config({**(cfg.get("hold") or {}), **_true_or_false("extension_enabled", HOLD_EXTENSION_NAME, e("HOLD_EXTENSION")),
+                                         **_true_or_false("time_limit_enabled", TIME_LIMIT_NAME, e("TIME_LIMIT"))}),
             ai_base_url=check_ai_url(e("ANTHROPIC_BASE_URL", ai.base_url)),
             _ai_token=e("ANTHROPIC_AUTH_TOKEN"),
             _ai_key=e("ANTHROPIC_API_KEY"),

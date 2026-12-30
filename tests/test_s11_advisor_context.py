@@ -4,6 +4,7 @@ The owner's requirement: Claude is asked only when a trigger asks for it, and th
 one trade. Proven here: the wider picture (strategy, pair, other trades, account, market) is built from copies, reaches the question,
 never stops a question when a part is missing, is not kept in the trigger record, and cannot send or change anything.
 """
+import dataclasses
 import json
 from pathlib import Path
 
@@ -202,3 +203,77 @@ def test_the_context_file_only_reads_and_the_loop_is_its_only_user():
     body = mon.split("def _advisor_context", 1)[1].split("\n    def ", 1)[0].split('"""', 2)[2]      # the code, without its description
     for word in ("replace_stop", "close_by", ".halt(", "send", "append(", ".save("):
         assert word not in body, word
+
+
+# ====================================================================== the 24-hour close can be switched off for demo trades (the owner's choice)
+def _settings(monkeypatch, **env):
+    from src.live import settings as st
+    monkeypatch.setattr(st, "load_dotenv", lambda *a, **k: None)
+    for n in list(st.SECRET_NAMES) + ["V2_AI_PROVIDER", "V2_AI_MODE", "V2_AI_EXECUTE", "V2_HOLD_EXTENSION", "V2_TIME_LIMIT"]:
+        monkeypatch.delenv(n, raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    return st.LiveSettings.from_env()
+
+
+def test_the_time_limit_is_on_unless_the_owner_switches_it_off_with_the_exact_word(monkeypatch):
+    import pytest
+    assert _settings(monkeypatch).hold.time_limit_enabled is True                        # the file as shipped: closed at 24 hours
+    s = _settings(monkeypatch, V2_TIME_LIMIT="false")
+    assert s.hold.time_limit_enabled is False and s.hold.extension_enabled is False and s.ai.acts is False      # it switches on nothing else
+    assert _settings(monkeypatch, V2_TIME_LIMIT=" TRUE ").hold.time_limit_enabled is True
+    for word in ("off", "0", "no", "none"):
+        with pytest.raises(ValueError, match="V2_TIME_LIMIT must be true or false"):
+            _settings(monkeypatch, V2_TIME_LIMIT=word)
+    with pytest.raises(ValueError, match="nothing to extend"):                           # the two ways of staying longer are never mixed
+        _settings(monkeypatch, V2_TIME_LIMIT="false", V2_HOLD_EXTENSION="true")
+
+
+def test_only_the_demo_book_loses_its_time_limit_and_every_other_rule_stays(tmp_path, monkeypatch):
+    from src.config import ExecConfig
+    from src.live import executor as exm
+
+    made = []
+    monkeypatch.setattr(exm, "DemoExecutor", lambda folder, cfg, *a, **k: made.append(cfg) or cfg)
+    monkeypatch.setattr(exm, "load_arm", lambda d: object())
+    for limit in ("true", "false"):
+        s = _settings(monkeypatch, V2_TIME_LIMIT=limit, V2_EXECUTION_MODE="demo", V2_BINANCE_DEMO_API_KEY="k" * 20, V2_BINANCE_DEMO_API_SECRET="s" * 20)
+        assert exm.maybe_build_executor(s, {}, None, folder=tmp_path) is made[-1]
+    with_limit, without = made
+    assert with_limit == ExecConfig() and with_limit.max_hold_hours == 24.0
+    assert without.max_hold_hours is None and without == dataclasses.replace(ExecConfig(), max_hold_hours=None)     # nothing else differs
+    assert ExecConfig().max_hold_hours == 24.0                                           # the shared default (backtest, paper book) is untouched
+
+
+def test_a_book_without_a_time_limit_keeps_a_trade_past_24_hours_and_still_closes_it_on_the_stop_or_the_signal():
+    from src.config import ExecConfig
+    from src.live.book import Book
+    from tests.test_live_book import T0, candles, sig
+
+    def run(cfg):
+        b = Book(cfg, None, 1000.0, True)
+        b.step(T0, [sig()], {"BTC": 1000.0}, {}, prices_ok=True)
+        b.step(T0 + pd.Timedelta(days=3), [sig()], {"BTC": 1000.0}, {}, prices_ok=True)
+        return b
+    assert run(ExecConfig()).closed[-1]["reason"] == "time"                              # the rule as always
+    free = dataclasses.replace(ExecConfig(), max_hold_hours=None)
+    b = run(free)
+    assert "1:BTC" in b.positions and not b.closed                                       # three days later it is still open ...
+    assert b.view(b.positions["1:BTC"], 1000.0)["force_close_in_hours"] is None
+    b.step(T0 + pd.Timedelta(days=3, hours=1), [sig(w=0.0, was=1.0)], {"BTC": 1000.0}, {}, prices_ok=True)
+    assert b.closed[-1]["reason"] == "signal"                                            # ... until its strategy says so
+    c = run(free)
+    stop = c.positions["1:BTC"]["sl"]
+    c.step(T0 + pd.Timedelta(days=3, hours=1), [sig()], {"BTC": stop - 1.0}, candles(), prices_ok=True)
+    assert c.closed[-1]["reason"] == "sl"                                                # ... or its stop-loss is hit
+
+
+def test_claude_is_told_when_no_clock_will_close_the_trade():
+    t = trade("7:BTC")
+    assert "NO time limit" in build(t, [t], hold_limit_hours=None)["strategy"]["other_exits"]
+    assert "forced close 24 hours" in build(t, [t])["strategy"]["other_exits"]
+    assert "NO time limit" in ca.SYSTEM
+    mon = (ROOT / "src/live/monitor.py").read_text(encoding="utf-8")
+    assert "hold_limit_hours=self.executor.book.cfg.max_hold_hours" in mon               # the demo book's own rule, not a constant
+    run = (ROOT / "scripts/run_live.py").read_text(encoding="utf-8")
+    assert "if s.ai.acts and s.hold.extension_enabled:" in run and "if not s.hold.time_limit_enabled:" in run

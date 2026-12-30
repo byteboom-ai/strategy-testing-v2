@@ -3,6 +3,7 @@
 The program is replaced by a fake here, so these tests prove what the bot would start, with which environment, and how it reads each
 kind of result. They do NOT prove that the real program gives an answer: that is the one-question test with the owner's own token."""
 import ast
+import dataclasses
 import json
 import subprocess
 from pathlib import Path
@@ -292,7 +293,7 @@ def test_the_test_script_says_what_to_do_when_the_subscription_token_is_refused_
 # ---------------------------------------------------------------------- switching the advisor on for a server
 def test_switching_the_advisor_on_never_switches_acting_on_with_it(monkeypatch):
     monkeypatch.setattr(st, "load_dotenv", lambda *a, **k: None)
-    for n in list(st.SECRET_NAMES) + ["V2_AI_PROVIDER", "V2_AI_MODE", "V2_AI_EXECUTE"]:
+    for n in list(st.SECRET_NAMES) + ["V2_AI_PROVIDER", "V2_AI_MODE", "V2_AI_EXECUTE", "V2_HOLD_EXTENSION"]:
         monkeypatch.delenv(n, raising=False)
     assert st.LiveSettings.from_env().ai.mode == "off"                                   # the file's word when nobody says otherwise
     monkeypatch.setenv("V2_AI_MODE", "real")
@@ -308,14 +309,15 @@ def test_switching_the_advisor_on_never_switches_acting_on_with_it(monkeypatch):
     text = (ROOT / "src" / "live" / "settings.py").read_text(encoding="utf-8")
     body = text[text.index("    def from_env("):]
     assert body.count('e("AI_') == 3 and 'e("AI_PROVIDER")' in body and 'e("AI_MODE")' in body and 'e("AI_EXECUTE")' in body   # these three, no other
-    assert "extension" not in body.lower().replace("hold=holdconfig.from_config", "")                 # staying past 24 hours: the file only
+    assert body.count('e("HOLD_') == 1 and 'e("HOLD_EXTENSION")' in body                 # one word about staying longer, and only on or off:
+    assert not [w for w in ("MIN_PROFIT", "PERIOD", "ABSOLUTE", "MAX_HOURS") if w in body]                # its conditions are the file's alone
     compose = (ROOT / "docker-compose.coolify.yml").read_text(encoding="utf-8")
-    assert "V2_AI_MODE: ${V2_AI_MODE:-}" in compose and "V2_AI_EXECUTE: ${V2_AI_EXECUTE:-}" in compose and "EXTENSION" not in compose
+    assert "V2_AI_MODE: ${V2_AI_MODE:-}" in compose and "V2_AI_EXECUTE: ${V2_AI_EXECUTE:-}" in compose and "V2_HOLD_EXTENSION: ${V2_HOLD_EXTENSION:-}" in compose
 
 
 def test_acting_is_its_own_switch_and_needs_the_exact_word(monkeypatch):
     monkeypatch.setattr(st, "load_dotenv", lambda *a, **k: None)
-    for n in list(st.SECRET_NAMES) + ["V2_AI_PROVIDER", "V2_AI_MODE", "V2_AI_EXECUTE"]:
+    for n in list(st.SECRET_NAMES) + ["V2_AI_PROVIDER", "V2_AI_MODE", "V2_AI_EXECUTE", "V2_HOLD_EXTENSION"]:
         monkeypatch.delenv(n, raising=False)
     monkeypatch.setenv("V2_AI_EXECUTE", "true")
     s = st.LiveSettings.from_env()
@@ -330,4 +332,28 @@ def test_acting_is_its_own_switch_and_needs_the_exact_word(monkeypatch):
     for word in ("yes", "1", "on", "TRUE!", "demo"):
         monkeypatch.setenv("V2_AI_EXECUTE", word)
         with pytest.raises(ValueError, match="V2_AI_EXECUTE must be true or false"):
+            st.LiveSettings.from_env()
+
+
+def test_staying_past_24_hours_is_a_third_switch_of_its_own(monkeypatch):
+    monkeypatch.setattr(st, "load_dotenv", lambda *a, **k: None)
+    for n in list(st.SECRET_NAMES) + ["V2_AI_PROVIDER", "V2_AI_MODE", "V2_AI_EXECUTE", "V2_HOLD_EXTENSION"]:
+        monkeypatch.delenv(n, raising=False)
+    file_says = st.LiveSettings.from_env().hold
+    assert file_says.extension_enabled is False                                          # the file as shipped: closed at 24 hours
+    monkeypatch.setenv("V2_HOLD_EXTENSION", "true")
+    s = st.LiveSettings.from_env()
+    assert s.hold.extension_enabled is True and s.ai.acts is False                       # alone it does nothing: the start script needs acting too
+    assert dataclasses.replace(s.hold, extension_enabled=False) == file_says             # only on/off came from outside; every condition is the file's
+    monkeypatch.setenv("V2_AI_MODE", "real")
+    monkeypatch.setenv("V2_AI_EXECUTE", "true")
+    s = st.LiveSettings.from_env()
+    assert s.ai.acts is True and s.hold.extension_enabled is True
+    run = (ROOT / "scripts" / "run_live.py").read_text(encoding="utf-8")
+    assert "if s.ai.acts and s.hold.extension_enabled:" in run                           # ... and only then is anything held longer
+    monkeypatch.setenv("V2_HOLD_EXTENSION", "FALSE")
+    assert st.LiveSettings.from_env().hold.extension_enabled is False
+    for word in ("yes", "1", "on", "72"):
+        monkeypatch.setenv("V2_HOLD_EXTENSION", word)
+        with pytest.raises(ValueError, match="V2_HOLD_EXTENSION must be true or false"):
             st.LiveSettings.from_env()

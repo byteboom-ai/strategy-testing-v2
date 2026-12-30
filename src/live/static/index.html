@@ -223,7 +223,7 @@ function detail(t, open) {
     open ? null : h("section", "part", h("h3", null, "Why it closed: " + why(t.reason)), h("p", null, t.exit_text), t.note ? h("p", "small", "Record corrected: " + t.note) : null),
     reasonPart(t),
     h("section", "part", h("h3", null, open ? "How it is going" : "What the price did"), open ? rail(t) : null, box),
-    h("section", "part", h("h3", null, "Timing"), facts(open ? [["Opened", when(t.entry_time)], ["Open for", since(t.entry_time)], ["Signal exit allowed", when(t.min_exit)], ["Forced close at", when(t.max_exit)], ["Time left", since(t.max_exit, true)]]
+    h("section", "part", h("h3", null, "Timing"), facts(open ? [["Opened", when(t.entry_time)], ["Open for", since(t.entry_time)], ["Signal exit allowed", when(t.min_exit)], ["Forced close at", t.max_exit ? when(t.max_exit) : "no time limit"], ["Time left", since(t.max_exit, true)]]
       : [["Opened", when(t.entry_time)], [t.late ? "Found closed" : "Closed", when(t.exit_time)], [t.late ? "Held, at most" : "Held", dur(t.held_hours)]])),
     h("section", "part", h("h3", null, "Size, risk and costs"), facts([["Quantity", String(t.qty) + " " + t.coin], ["Position value", money(t.notional)], ["Entry price", price(t.entry_price)], open ? ["Price now", price(t.price)] : ["Exit price", price(t.exit_price)],
       ["Stop-loss", price(t.sl)], open ? ["Loss if stopped", t.risk == null ? "n/a" : money(-t.risk)] : ["Before fees", money(t.gross, true)], open ? ["Entry fee", money(t.fee)] : ["Fees", money(t.fees)], ["Funding", money(t.funding, true), cls(t.funding)], open ? null : ["Net result", money(t.net, true), cls(t.net)], ["Entry slippage", money(t.slippage)], open ? null : ["Exit slippage", money(t.exit_slippage)]]),

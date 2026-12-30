@@ -95,8 +95,13 @@ funding_max_age_seconds = 900   # funding counts as known only if the bot read i
 # stop is at or beyond breakeven with costs AND reconciliation is clean and recent. Otherwise it is closed at the limit as always.
 [hold]
 extension_enabled = false       # false = every trade is closed at 24 hours, whatever the advisor says.
-                                # OFF until the manager has decided about the 24-hour rule (numbers: results_hold_study/REPORT.md).
+                                # OFF here until the manager has decided about the 24-hour rule (numbers: results_hold_study/REPORT.md).
+                                # V2_HOLD_EXTENSION in the environment wins over this line (a server is set this way).
                                 # true is only the second of two switches: [ai] mode = "real" and execute = true are needed as well
+time_limit_enabled = true       # true = demo trades are closed 24 hours after the fill (the rule as always).
+                                # false = NO 24-hour close on demo trades: the stop-loss, the strategy's exit signal or a checked EXIT
+                                # ends them (rule B of results_hold_study/REPORT.md). The paper book keeps the limit. Not together with
+                                # extension_enabled = true. V2_TIME_LIMIT in the environment wins over this line.
 min_profit = 0.02               # price return from the real fill price (1x) an extended trade must have, and keep
 period_hours = 4                # one extension lasts this long; then a new decision is needed
 review_lead_minutes = 45        # Claude is asked this long before a limit is reached

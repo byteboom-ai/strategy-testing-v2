@@ -69,6 +69,8 @@ class Desk:
     def open_trades(self, now, px) -> list[dict]:
         """px must come from where the trades are: demo prices for demo trades, production prices for the paper book."""
         cfg, rows = self.m.cfg, []
+        if self.m.executor is not None:                       # demo trades follow the demo book's rules (it may have no 24-hour close)
+            cfg = getattr(getattr(self.m.executor, "book", None), "cfg", None) or cfg
         for p in self._open_positions():
             st = self._strategy(p["sid"])
             entry, q, d, ep = _ts(p["entry_time"]), float(p["qty"]), p["dir"], float(p["entry_price"])

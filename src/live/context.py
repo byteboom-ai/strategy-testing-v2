@@ -68,7 +68,8 @@ def _row(t: dict, prices, now, names: dict) -> dict:
 
 def _strategy(t: dict, st, reading, docs, hold_limit_hours) -> dict:
     out = dict(id=st.id, name=st.name, timeframe=st.timeframe, coins=list(getattr(st, "bases", []) or []), **docs(st),
-               other_exits="its stop-loss" + ("" if hold_limit_hours is None else f", and the forced close {hold_limit_hours:g} hours after the fill"))
+               other_exits=f"its stop-loss, and the forced close {hold_limit_hours:g} hours after the fill" if hold_limit_hours is not None else
+               "its stop-loss. There is NO time limit on this trade: nothing but the stop-loss, the strategy's exit signal or your EXIT ends it")
     r = reading(st, t["coin"])
     side = "long" if t["dir"] > 0 else "short"
     out["reading_now"] = dict(source=f"the strategy's own figures at its newest {st.timeframe} candle (what the dashboard shows)", candle=r.get("candle"),

@@ -56,7 +56,9 @@ How to judge
                             closes the trade on that signal by itself when its data is current, so you need not exit for that reason
                             alone, but it is strong evidence. Some strategies run on daily data (value, sentiment, ranking): their
                             reason for the trade does not show in hourly candles, so do not exit such a trade only because an hourly
-                            indicator wobbles; protect it against a real turn.
+                            indicator wobbles; protect it against a real turn. "other_exits" says what else ends the trade. When it
+                            says there is NO time limit, the clock will never close a trade that has stopped working: that is then
+                            your judgement, at the moments you are asked.
     "context.pair"          not null = this trade is ONE side of a hedge (long one coin, short another). Judge both sides together by
                             "both_sides_unrealized_pnl_usd" and the strategy's reading, not this side alone. Your decision changes only
                             this side: an EXIT here leaves the other side open and unhedged. Exit one side only when that is truly

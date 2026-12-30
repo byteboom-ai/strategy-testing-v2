@@ -22,7 +22,7 @@ import json
 import logging
 import math
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -2033,4 +2033,9 @@ def maybe_build_executor(settings, rules, safety, marks=None, transport=None, fo
     def factory(gate):
         return OrderClient(settings, gate, transport=transport)
 
-    return DemoExecutor(folder, ExecConfig(), rules, factory, settings.state_dir, safety, marks=marks, settings_check=True)
+    cfg = ExecConfig()
+    if not getattr(getattr(settings, "hold", None), "time_limit_enabled", True):
+        # the owner switched the 24-hour close off for DEMO trades ([hold] time_limit_enabled / V2_TIME_LIMIT): this book alone gets no
+        # time limit. Stop-loss, signal exit, the 4-hour minimum and every safety rule are untouched. The paper book keeps its limit.
+        cfg = replace(cfg, max_hold_hours=None)
+    return DemoExecutor(folder, cfg, rules, factory, settings.state_dir, safety, marks=marks, settings_check=True)

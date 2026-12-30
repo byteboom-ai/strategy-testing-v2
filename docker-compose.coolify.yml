@@ -27,8 +27,14 @@ services:
       # V2_AI_MODE: empty or off = no advisor | real = Claude is asked about open trades.
       # V2_AI_EXECUTE: empty or false = its checked answers are only recorded | true = Python ACTS on an answer that passed every
       # check: it moves the stop-loss or closes that one trade on the DEMO account. Staying past 24 hours is not switched on by this.
+      # V2_HOLD_EXTENSION: empty or false = every trade is closed at 24 hours | true (needs the two above as well) = shortly before the
+      # limit Claude is asked, and a trade it says to keep stays 4 more hours at a time, under the conditions of [hold] in config/v2.toml.
       V2_AI_MODE: ${V2_AI_MODE:-}
       V2_AI_EXECUTE: ${V2_AI_EXECUTE:-}
+      V2_HOLD_EXTENSION: ${V2_HOLD_EXTENSION:-}
+      # V2_TIME_LIMIT: empty or true = demo trades are closed at 24 hours | false = NO 24-hour close on demo trades: the stop-loss, the
+      # strategy's exit signal or a checked EXIT ends them (not together with V2_HOLD_EXTENSION=true: there is nothing to extend).
+      V2_TIME_LIMIT: ${V2_TIME_LIMIT:-}
       V2_AI_PROVIDER: ${V2_AI_PROVIDER:-}
       V2_CLAUDE_CODE_OAUTH_TOKEN: ${V2_CLAUDE_CODE_OAUTH_TOKEN:-}
     volumes: ["state_v2:/app/state_v2"]      # the trade records. Deleting this volume deletes them.

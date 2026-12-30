@@ -107,7 +107,11 @@ def build_management(s, *, execu, guard, rules, startup, say=print) -> dict:
             say("Python ACTS on a decision that passes every check (stop replacement / exit on the DEMO account)." if out["actor"] is not None else
                 "Decisions are only RECORDED (decisions.jsonl). Nothing is done with them" + (": [ai] execute = false." if not s.ai.execute else "."))
             say(f"Holding past {ExecConfig().max_hold_hours:g}h: " + (f"possible, {s.hold.period_hours:g}h at a time on real Claude's decision, never past "
-                f"{s.hold.absolute_max_hours:g}h." if out["hold"] is not None else "OFF. Every trade is closed at the limit."))
+                f"{s.hold.absolute_max_hours:g}h." if out["hold"] is not None else "OFF. Every trade is closed at the limit." if s.hold.time_limit_enabled else
+                "there is NO time limit on demo trades (see below)."))
+        if not s.hold.time_limit_enabled:
+            say(f"NO {ExecConfig().max_hold_hours:g}-hour close on DEMO trades ([hold] time_limit_enabled = false): a trade ends by its stop-loss, its "
+                "strategy's exit signal, or a checked EXIT. The paper record keeps the time limit.")
         out["manager"] = Manager(s.manage, s.state_dir, minute_fetcher(quick) if s.manage.minute_candles else None, decider=decider, hold=out["hold"])
     return out
 

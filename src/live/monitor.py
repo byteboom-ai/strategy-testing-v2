@@ -288,7 +288,7 @@ class Monitor:
         return context.build(trade, now=now, trades=trades, prices=self._demo_prices().copy(),
                              strategies=self.strategies, reading=self._desk.now_reading, docs=explain.docs,
                              candles_1h=self.feed.data.candles.get("1h", {}), candles_4h=self.feed.data.candles.get("4h", {}),
-                             account=account, hold_limit_hours=ExecConfig().max_hold_hours,
+                             account=account, hold_limit_hours=self.executor.book.cfg.max_hold_hours,
                              atr_average=self.manager.cfg.atr_average_candles)
 
     def _ai_act(self, now) -> None:
@@ -749,5 +749,6 @@ class Monitor:
             strategies=self._strategy_rows(now), skipped=[],             # in the set but switched off: none (News trading was archived, it is not in the set)
             open_trades=open_rows, recent_trades=recent, desk=self._desk_view(now, px), prices=dict(px),
             min_hold=self.cfg.min_hold_hours, max_hold=self.cfg.max_hold_hours, poll_seconds=self.s.poll_seconds,
+            demo_max_hold=None if self.executor is None else getattr(getattr(self.executor.book, "cfg", None), "max_hold_hours", self.cfg.max_hold_hours),
             error=self.displaced or self.last_cycle_error or (self.startup.view()["detail"] if self.startup is not None and self.startup.result.status in ("refused", "limited") else ""),
         )

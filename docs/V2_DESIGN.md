@@ -875,3 +875,29 @@ about 550 for the longer instructions (measured on built examples, not yet on th
 
 **Open choice for the owner.** An EXIT about one side of a pair closes that side only, as a stop-loss on one side always has. Claude is
 now told so and asked to judge the pair as a whole. Whether an EXIT should close BOTH sides is not decided and not built.
+
+## 21. The 24-hour close: two switches for the owner (30 December 2026) - BUILT, both off in the file
+
+The file as shipped still closes every trade 24 hours after its fill. On 30 December 2026 the owner asked for trades to be able to stay
+longer, and asked whether the rule is worth keeping at all. Two separate switches now exist; neither changes anything until it is set.
+
+| Switch (server) | Setting in `[hold]` | What it does |
+|---|---|---|
+| `V2_TIME_LIMIT=false` | `time_limit_enabled = false` | DEMO trades have no 24-hour close. A trade ends by its stop-loss, its strategy's exit signal (after the 4-hour minimum), or a checked EXIT of Claude. No question is asked for staying. |
+| `V2_HOLD_EXTENSION=true` | `extension_enabled = true` | The 24-hour close stays. 45 minutes before it Claude is asked; a trade it says to keep stays 4 hours at a time, 72 at most, only with at least 2% profit and a confirmed stop at or beyond breakeven with costs. One question per period. |
+
+The two cannot be set together (the bot refuses to start: without a limit there is nothing to extend). Both need nothing else changed:
+stop-loss, emergency stop, daily loss limit, exposure cap and reconciliation are the same. Only the demo book is affected; the paper
+book and the backtest keep `max_hold_hours = 24`, so the paper record is the comparison.
+
+What the holding study (section 16, `results_hold_study/REPORT.md`, six months, no AI, without take-profit) says about them:
+
+| Rule | Net result | Fees | Trades |
+|---|---:|---:|---:|
+| A: closed at 24 hours (today) | -1,541 | 787 | 1,407 |
+| B: no time limit (`V2_TIME_LIMIT=false`) | -853 | 156 | 360 |
+| C2: extension with breakeven and 2% (`V2_HOLD_EXTENSION=true` as configured) | -1,578 | 704 | 1,240 |
+
+Most of A's extra loss is fees: a trade closed at 24 hours whose signal is still on is opened again on the next candle. Limits of that
+study: one period, every rule lost money in it, the longest trade under B stayed open 150 days, and nothing Claude does is in it.
+With no time limit, positions live longer, so the total exposure cap is reached more often and can refuse new entries.
