@@ -24,9 +24,11 @@ services:
       V2_DASHBOARD_PASSWORD: ${V2_DASHBOARD_PASSWORD:-}
       # The AI advisor through a Claude subscription.
       # V2_AI_PROVIDER = claude_code, and the token that `claude setup-token` prints on a computer where you are logged in to Claude.
-      # V2_AI_MODE: empty or off = no advisor | real = Claude is asked about open trades. What is done with its checked answers is
-      # decided by [ai] execute in config/v2.toml (false = they are only recorded), and that cannot be set from here.
+      # V2_AI_MODE: empty or off = no advisor | real = Claude is asked about open trades.
+      # V2_AI_EXECUTE: empty or false = its checked answers are only recorded | true = Python ACTS on an answer that passed every
+      # check: it moves the stop-loss or closes that one trade on the DEMO account. Staying past 24 hours is not switched on by this.
       V2_AI_MODE: ${V2_AI_MODE:-}
+      V2_AI_EXECUTE: ${V2_AI_EXECUTE:-}
       V2_AI_PROVIDER: ${V2_AI_PROVIDER:-}
       V2_CLAUDE_CODE_OAUTH_TOKEN: ${V2_CLAUDE_CODE_OAUTH_TOKEN:-}
     volumes: ["state_v2:/app/state_v2"]      # the trade records. Deleting this volume deletes them.

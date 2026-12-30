@@ -21,7 +21,9 @@ DASH_PASSWORD_NAME = "V2_DASHBOARD_PASSWORD"               # set = the dashboard
 CC_TOKEN_NAME = "V2_CLAUDE_CODE_OAUTH_TOKEN"               # a Claude subscription token (`claude setup-token`), for [ai] provider = "claude_code"
 AI_PROVIDER_NAME = "V2_AI_PROVIDER"                        # optional: which door real mode uses (not a secret); wins over the settings file
 AI_MODE_NAME = "V2_AI_MODE"                                # optional: off, mock or real; wins over the settings file. A server is set this way.
-#                                                            There is NO such name for [ai] execute: acting is switched on in the file only.
+AI_EXECUTE_NAME = "V2_AI_EXECUTE"                          # optional: exactly "true" or "false"; wins over [ai] execute. Its own switch, so that
+#                                                            turning the advisor on never turns acting on with it. Staying past 24 hours
+#                                                            ([hold] extension_enabled) has no such name: it is set in the file only.
 SECRET_NAMES = ("V2_BINANCE_DEMO_API_KEY", "V2_BINANCE_DEMO_API_SECRET", AI_TOKEN_NAME, AI_KEY_NAME, DASH_PASSWORD_NAME, CC_TOKEN_NAME)
 DEFAULT_PORT, V1_PORT = 8766, 8765
 DEFAULT_STATE_DIR = "state_v2"
@@ -53,6 +55,16 @@ def load_config(path: Path | None = None) -> dict:
     """config/v2.toml as {section: {name: value}}. A missing file means the built-in defaults; a broken one is an error."""
     p = path or ROOT / CONFIG_FILE
     return tomllib.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+
+
+def _true_or_false(setting: str, name: str, value: str) -> dict:
+    """{setting: True/False} for the words "true" and "false", {} for nothing; any other word is an error (never a guess)."""
+    word = (value or "").strip().lower()
+    if not word:
+        return {}
+    if word not in ("true", "false"):
+        raise ValueError(f"{name} must be true or false")
+    return {setting: word == "true"}
 
 
 def check_port(port: int) -> int:
@@ -432,7 +444,8 @@ class LiveSettings:
             state_dir=ROOT / e("STATE_DIR", state.get("dir", DEFAULT_STATE_DIR)),
             manage=ManageConfig.from_config(cfg.get("manage")),
             ai=(ai := AIConfig.from_config({**(cfg.get("ai") or {}),
-                                            **{k: v for k, v in (("provider", e("AI_PROVIDER").strip().lower()), ("mode", e("AI_MODE").strip().lower())) if v}})),
+                                            **{k: v for k, v in (("provider", e("AI_PROVIDER").strip().lower()), ("mode", e("AI_MODE").strip().lower())) if v},
+                                            **_true_or_false("execute", AI_EXECUTE_NAME, e("AI_EXECUTE"))})),
             hold=HoldConfig.from_config(cfg.get("hold")),
             ai_base_url=check_ai_url(e("ANTHROPIC_BASE_URL", ai.base_url)),
             _ai_token=e("ANTHROPIC_AUTH_TOKEN"),

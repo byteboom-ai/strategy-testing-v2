@@ -290,13 +290,13 @@ def test_the_test_script_says_what_to_do_when_the_subscription_token_is_refused_
 
 
 # ---------------------------------------------------------------------- switching the advisor on for a server
-def test_a_server_can_switch_the_advisor_on_but_nothing_outside_the_file_can_make_it_act(monkeypatch):
+def test_switching_the_advisor_on_never_switches_acting_on_with_it(monkeypatch):
     monkeypatch.setattr(st, "load_dotenv", lambda *a, **k: None)
-    for n in list(st.SECRET_NAMES) + ["V2_AI_PROVIDER", "V2_AI_MODE"]:
+    for n in list(st.SECRET_NAMES) + ["V2_AI_PROVIDER", "V2_AI_MODE", "V2_AI_EXECUTE"]:
         monkeypatch.delenv(n, raising=False)
     assert st.LiveSettings.from_env().ai.mode == "off"                                   # the file's word when nobody says otherwise
     monkeypatch.setenv("V2_AI_MODE", "real")
-    for name in ("V2_AI_EXECUTE", "V2_EXECUTE", "V2_AI_ACTS", "V2_HOLD_EXTENSION_ENABLED"):
+    for name in ("V2_EXECUTE", "V2_AI_ACTS", "V2_AI_EXECUTION", "V2_HOLD_EXTENSION_ENABLED", "V2_EXTENSION_ENABLED"):
         monkeypatch.setenv(name, "true")
     s = st.LiveSettings.from_env()
     assert s.ai.mode == "real" and s.ai.execute is False and s.ai.acts is False and s.hold.extension_enabled is False
@@ -307,6 +307,27 @@ def test_a_server_can_switch_the_advisor_on_but_nothing_outside_the_file_can_mak
         st.LiveSettings.from_env()
     text = (ROOT / "src" / "live" / "settings.py").read_text(encoding="utf-8")
     body = text[text.index("    def from_env("):]
-    assert body.count('e("AI_') == 2 and 'e("AI_PROVIDER")' in body and 'e("AI_MODE")' in body       # these two words, and no other, come from outside
+    assert body.count('e("AI_') == 3 and 'e("AI_PROVIDER")' in body and 'e("AI_MODE")' in body and 'e("AI_EXECUTE")' in body   # these three, no other
+    assert "extension" not in body.lower().replace("hold=holdconfig.from_config", "")                 # staying past 24 hours: the file only
     compose = (ROOT / "docker-compose.coolify.yml").read_text(encoding="utf-8")
-    assert "V2_AI_MODE: ${V2_AI_MODE:-}" in compose and "EXECUTE: $" not in compose.replace("V2_EXECUTION_MODE: $", "")
+    assert "V2_AI_MODE: ${V2_AI_MODE:-}" in compose and "V2_AI_EXECUTE: ${V2_AI_EXECUTE:-}" in compose and "EXTENSION" not in compose
+
+
+def test_acting_is_its_own_switch_and_needs_the_exact_word(monkeypatch):
+    monkeypatch.setattr(st, "load_dotenv", lambda *a, **k: None)
+    for n in list(st.SECRET_NAMES) + ["V2_AI_PROVIDER", "V2_AI_MODE", "V2_AI_EXECUTE"]:
+        monkeypatch.delenv(n, raising=False)
+    monkeypatch.setenv("V2_AI_EXECUTE", "true")
+    s = st.LiveSettings.from_env()
+    assert s.ai.execute is True and s.ai.mode == "off" and s.ai.acts is False            # acting without an advisor is nothing
+    monkeypatch.setenv("V2_AI_MODE", "mock")
+    assert st.LiveSettings.from_env().ai.acts is False                                   # the mock's test rules are never carried out
+    monkeypatch.setenv("V2_AI_MODE", "real")
+    s = st.LiveSettings.from_env()
+    assert s.ai.acts is True and s.hold.extension_enabled is False                       # stop and exit, yes; longer than 24 hours, no
+    monkeypatch.setenv("V2_AI_EXECUTE", " False ")
+    assert st.LiveSettings.from_env().ai.acts is False
+    for word in ("yes", "1", "on", "TRUE!", "demo"):
+        monkeypatch.setenv("V2_AI_EXECUTE", word)
+        with pytest.raises(ValueError, match="V2_AI_EXECUTE must be true or false"):
+            st.LiveSettings.from_env()

@@ -838,3 +838,10 @@ The owner wants the advisor to use a Claude subscription and not an API credenti
 
 Order, each step only after the one before was looked at: 1. one question about an invented trade (`scripts/ai_connection_test.py --send`);
 2. real mode with `execute = false` (records only); 3. `scripts/ai_usage_report.py`; 4. only then a decision about acting.
+
+**Switches on a server (30 December 2026).** Three names in the environment win over `[ai]` in the file: `V2_AI_PROVIDER`, `V2_AI_MODE`
+and `V2_AI_EXECUTE`. They are separate on purpose: `V2_AI_MODE=real` alone asks Claude and only records; acting (moving the stop-loss,
+closing that one trade) needs `V2_AI_EXECUTE=true` as well, spelled exactly. Staying past 24 hours (`[hold] extension_enabled`) has no
+name in the environment and stays a setting of the file. The first question to real Claude was asked on the server on 30 December 2026
+through the subscription door (3.0 seconds, 3,838 tokens in, 239 out, HOLD, accepted by the checks). Acting on a decision has still
+only been tested on the fake exchange: the first real stop move or exit on the demo account is to be looked at afterwards.
