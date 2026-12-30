@@ -285,6 +285,31 @@ def test_ten_trades_on_ten_coins_stay_separate_and_inside_the_armed_limits(tmp_p
     assert len([a for a in fx.algos.values() if a["algoStatus"] == "NEW"]) == 10         # one stop-loss per trade
 
 
+SEVEN = ["BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "ADAUSDT", "DOGEUSDT", "LINKUSDT"]      # armed on 30 December 2026
+LEFT_OUT = ["BNB", "LTC", "AVAX"]                                                            # CROSSED margin on the demo account: not armed
+
+
+def test_with_seven_coins_armed_each_of_them_trades_and_the_three_left_out_are_blocked_with_nothing_sent(tmp_path):
+    ex, fx, g = rig10(tmp_path, symbols=SEVEN)
+    for coin in COINS:
+        before = len(fx.requests)
+        leg = go(ex, coin)
+        if coin in LEFT_OUT:
+            assert leg is None and not writes(fx, before) and f"{coin}USDT not in armed symbols" in ex.journal.records[-1]["reason"]
+        else:
+            assert leg["state"] == "OPEN" and leg["protect"]["S"] == "NEW" and whole(leg["qty"], RULES10[f"{coin}USDT"].step)
+    assert sorted(v["symbol"] for v in ex.legs.values()) == sorted(SEVEN) and g.halted() is None and not g.alerts()
+    assert sorted(a["symbol"] for a in fx.algos.values() if a["algoStatus"] == "NEW") == sorted(SEVEN)          # one stop-loss per trade, none for the three
+
+
+def test_a_coin_left_out_blocks_only_its_own_trade_top_3_keeps_the_other_two(tmp_path):
+    ex, fx, g = rig10(tmp_path, symbols=SEVEN)
+    picks = proven(9, "Top-3 coins", "4h", {"ADA": 1 / 3, "LINK": 1 / 3, "LTC": 1 / 3}, {c: atr(c) for c in ("ADA", "LINK", "LTC")}, T0)
+    ex.step(T0, [picks], {c: px(c) for c in ("ADA", "LINK", "LTC")}, {}, prices_ok=True)
+    assert sorted(ex.legs) == ["9:ADA", "9:LINK"] and all(v["state"] == "OPEN" for v in ex.legs.values()) and g.halted() is None
+    assert not [q for m, p, q in writes(fx) if q.get("symbol") == "LTCUSDT"]
+
+
 # ====================================================================== the account settings, read before a new trade
 def test_with_the_tested_settings_the_trade_goes_out_after_three_reads(tmp_path):
     ex, fx, g = rig10(tmp_path, check=True)

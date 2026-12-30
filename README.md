@@ -261,15 +261,19 @@ time; while the lookup is impossible, nothing more is sent for that trade. "Too 
 so the order is simply tried again; a stop-loss that could not be placed for this reason does not close the trade, it raises the alert and is placed again
 every cycle. Only a real refusal of a stop-loss closes the trade, as before. See `tests/test_s6_unknown_answers.py`.
 
-**All ten coins are prepared; only BTC and ETH are armed.** The order code accepts the ten coins of the universe, but a coin is traded only when it is in
-`ARMED.json`, and this work did not change that file. `python scripts/coin_readiness.py` (read-only: no order, no setting, no file) says for every coin
+**All ten coins are prepared; seven are armed (30 December 2026): BTC, ETH, XRP, SOL, ADA, DOGE, LINK.** BNB, LTC and AVAX are left out: on the demo
+account their margin type is CROSSED, Version 2 was tested with ISOLATED only, and no margin setting was changed. The limits are unchanged (200 USDT per
+strategy, 210 per order, 1,600 in total). Top-3 coins still ranks all ten coins: when it picks one of the three left out, that trade is blocked ("not in armed
+symbols") and Top-3 holds fewer than three coins; in the last 180 days of data that was 53 of its 150 new-coin entries. The order code accepts the ten coins
+of the universe, but a coin is traded only when it is in `ARMED.json`. `python scripts/coin_readiness.py` (read-only: no order, no setting, no file) says for every coin
 whether it is set up the way Version 2 was tested: hedge mode, leverage 1x, margin type ISOLATED, known size rules, a demo price, and an order size inside
 Binance's limits. `arm_execution.py arm` runs the same check and refuses a coin that is not ready. The running bot reads the same three settings again just
 before every new trade and blocks the trade when one differs or cannot be read; exits and stop-losses are never held up by this. Version 2 has no code that
 can change a margin type. Binance's separate size rules for market orders (`MARKET_LOT_SIZE`) are read too, and an entry whose stop-loss would sit closer than
 two price steps is blocked before anything is sent. The eight newer coins are traded by one strategy only, Top-3 coins, with a third of its capital per coin.
 `tests/test_s3_ten_coins.py` runs a long and a short trade on each of the ten coins with their real Binance rules: quantity, smallest order, stop price,
-moving the stop, signal exit, a fired stop, a refused stop, and close-all. All of that on the fake exchange: no real order has been sent for the eight newer coins.
+moving the stop, signal exit, a fired stop, a refused stop, and close-all. All of that on the fake exchange: no real order has been sent for the eight newer coins. Arming sends nothing either, and with
+`V2_EXECUTION_MODE=off` no order can be sent.
 
 Emergency stop: `python scripts/emergency_stop.py halt|status|resume --yes|flatten-plan|close-all`.
 

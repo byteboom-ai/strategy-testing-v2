@@ -618,7 +618,7 @@ Each step is a config change and a restart. Go on only when the step before look
 
 Stop at any surprise: `python scripts/emergency_stop.py halt`, then read `decisions.jsonl`, `actions.jsonl` and `hold.jsonl`.
 
-## 15. All ten coins - PREPARED, tested on the fake exchange only; armed coins unchanged (BTC, ETH)
+## 15. All ten coins - PREPARED, tested on the fake exchange only; seven armed (BTC, ETH, XRP, SOL, ADA, DOGE, LINK), BNB, LTC and AVAX left out (CROSSED margin)
 
 Nine of the ten strategies' trades are on BTC and ETH. The eight newer coins (BNB, XRP, SOL, ADA, DOGE, LINK, LTC, AVAX) are traded by
 one strategy only, Top-3 coins, which puts a third of its capital into each of three coins.
