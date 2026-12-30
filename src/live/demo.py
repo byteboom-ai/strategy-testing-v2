@@ -75,6 +75,12 @@ class ModeRejected(RuntimeError):
     """V2_BINANCE_TRADING_MODE is missing or not 'demo'."""
 
 
+# Binance's own "I do not know whether this was carried out" answers. Its documentation says of them: execution status UNKNOWN. They
+# must never be read as a refusal: an order may exist. (HTTP 408 is the same statement.)
+UNKNOWN_OUTCOME_CODES = (-1000, -1001, -1006, -1007)
+RATE_LIMIT_CODES = (-1003, -1015)           # too many requests / too many new orders: Binance took nothing
+
+
 class DemoError(Exception):
     def __init__(self, kind: str, message: str, code: int | None = None):
         super().__init__(message)
@@ -193,12 +199,14 @@ class DemoClient:
             return body
         code = body.get("code") if isinstance(body, dict) else None
         msg = redact(str(body.get("msg", "")) if isinstance(body, dict) else "")[:140]
-        if r.status_code in (418, 429) or code == -1003:
+        if r.status_code in (418, 429) or code in RATE_LIMIT_CODES:
             raise DemoError("rate_limit", "rate limit reached; backing off", code)
         if code == -1021:
             raise DemoError("timestamp", "clock out of sync with Binance", code)
         if code in (-2014, -2015, -2008) or r.status_code in (401, 403):
             raise DemoError("invalid_keys", "invalid API key/secret, IP restriction or missing permission" + (f" ({code})" if code else ""), code)
+        if r.status_code == 408 or code in UNKNOWN_OUTCOME_CODES:      # the outcome is unknown: callers look the order up, never assume "refused"
+            raise DemoError("timeout", "Binance did not confirm the request in time; whether it was carried out is unknown", code)
         if r.status_code >= 500:
             raise DemoError("server", f"Binance demo server error ({r.status_code})", code)
         raise DemoError("rejected", f"request refused ({r.status_code}{', ' + str(code) if code else ''}) {msg}".strip(), code)

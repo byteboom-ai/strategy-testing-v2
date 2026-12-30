@@ -254,6 +254,12 @@ does show, never for more, and Binance refusing that stop closes the trade at ma
 or a stop that was sent and never confirmed), no order is sent and the alert repeats with the time. A time of 10 seconds or more is written into the safety
 events. See `tests/test_s1_stop_watch.py`.
 
+**An unclear answer from Binance is never read as "refused".** Two kinds of answer look like a refusal and are not one (`src/live/demo.py`). "Not confirmed
+in time" (HTTP 408, or codes -1000, -1001, -1006, -1007): Binance may have carried the order out, so it is looked up by its own id and never sent a second
+time; while the lookup is impossible, nothing more is sent for that trade. "Too many requests" (HTTP 429 or 418, codes -1003, -1015): Binance took nothing,
+so the order is simply tried again; a stop-loss that could not be placed for this reason does not close the trade, it raises the alert and is placed again
+every cycle. Only a real refusal of a stop-loss closes the trade, as before. See `tests/test_s6_unknown_answers.py`.
+
 **All ten coins are prepared; only BTC and ETH are armed.** The order code accepts the ten coins of the universe, but a coin is traded only when it is in
 `ARMED.json`, and this work did not change that file. `python scripts/coin_readiness.py` (read-only: no order, no setting, no file) says for every coin
 whether it is set up the way Version 2 was tested: hedge mode, leverage 1x, margin type ISOLATED, known size rules, a demo price, and an order size inside

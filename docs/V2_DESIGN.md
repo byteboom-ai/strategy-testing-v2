@@ -73,6 +73,8 @@ never add up to more than the open position. The price of that rule: for a momen
 | Cancel has no clear answer, lookup fails too | Sends nothing, alert; asks again every cycle |
 | Old stop fired (in full or in part) before or during the cancel | Books its fill once, places no new stop, closes only the rest of this trade |
 | New stop refused, or accepted and then not found | Closes this trade at market, its own quantity only |
+| New stop answered with "not confirmed in time" (HTTP 408, or Binance codes -1000, -1001, -1006, -1007) | Not a refusal. The stop is looked up by its own id: there = taken over; not there = handled as not placed; lookup fails = nothing more is sent, alert |
+| New stop not taken because Binance limits requests (HTTP 429 or 418, codes -1003, -1015) | Not a refusal. The trade is NOT closed; the alert says so and the stop is placed again every cycle |
 | New stop sent, no answer, lookup fails | Sends nothing more, alert; takes the stop over once Binance shows it |
 | Position unreadable or smaller than our records | Sends nothing, alert (after the cancel the alert says the trade has no stop) |
 | Program ends at stage `planned` | On restart the old stop is looked up: active = given up; cancelled = carried on; fired = booked |

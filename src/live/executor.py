@@ -206,6 +206,7 @@ class DemoExecutor:
         self.signal_prices = None                  # production prices, ONLY to compare with the demo price before an entry
         self.entry_block = ""                      # why no new trade may be opened now (the start-up check); "" = no such reason
         self.frozen_sides: set = set()             # (symbol, side) pairs that hold something unexplained: nothing is sent or decided there
+        self.last_stop_outcome = None              # what Binance answered to the last stop-loss that was put back (see _restore)
         self._load()
         self.db = TradeDB(self.folder / DB_FILE, self.state_dir)  # permanent copy for reading and sharing; never read by the bot
         self._check_journal()
@@ -363,6 +364,10 @@ class DemoExecutor:
         except DemoError as e:
             if e.kind in UNKNOWN_KINDS or e.code == -4116:             # outcome unknown (or "id already used")
                 return self._resolve(cid, resolver)
+            if e.kind == "rate_limit":                                 # Binance took nothing. That is no refusal of THIS order: the caller tries again
+                self._order_result(False)
+                self.journal.update(cid, status="NOT_PLACED", error="rate limit: Binance did not take the request", code=e.code)
+                return "rate_limited", None
             self._order_result(False)
             self.journal.update(cid, status="REJECTED", error=e.message, code=e.code)
             return "rejected", None
@@ -1003,7 +1008,7 @@ class DemoExecutor:
         elif outcome != "unresolved":
             rec["status"] = "ABSENT"                                        # refused / blocked / confirmed not placed: nothing to look up
         self._save()
-        return self._exit_trouble(leg, now, f"exit order {outcome}")
+        return self._exit_trouble(leg, now, f"exit order {outcome.replace('_', ' ')}")
 
     def _vanished(self, leg, now) -> None:
         """Binance shows nothing of this trade any more, but our orders do not explain where (all of) it went. Never a normal exit."""
@@ -1116,6 +1121,7 @@ class DemoExecutor:
     def _ensure_protection(self, leg, qty: Decimal, missing_confirmed: bool = False) -> bool:
         """One stop-loss active for exactly `qty` (what is still open of this trade). Never creates a second one while the first may still
         exist or may have fired; a wrongly sized one is replaced (it could otherwise close another strategy's share of the position)."""
+        self.last_stop_outcome = None
         pend = (leg.get("restoring") or {}).get("S")
         if pend:                                                             # a restore whose answer was lost: adopt it if it exists
             try:
@@ -1156,10 +1162,15 @@ class DemoExecutor:
         self._save()
         self.journal.add(self._rec(self._now(), "stop_loss", leg, params, "PLANNED", reason="restored for what is still open of this trade"))
         outcome, body = self._send(cid, "POST", ALGO, params, self._algo_resolver(cid))
+        self.last_stop_outcome = outcome
         if outcome == "ok":
             leg.setdefault("old_ids", []).append(leg["ids"]["S"])
             leg["ids"]["S"], leg["protect"]["S"] = cid, "NEW"
             leg["restoring"].pop("S", None)
+        elif outcome == "rate_limited":                                      # Binance took nothing: the stop was not refused, it is tried again
+            leg["restoring"].pop("S", None)
+            if leg["protect"]["S"] == "NEW":                                 # (the old one is confirmed gone, or we would not be here)
+                leg["protect"]["S"] = "CANCELLED"
         elif outcome != "unresolved":
             leg["restoring"].pop("S", None)
             leg["protect"]["S"] = "MISSING"
@@ -1193,6 +1204,8 @@ class DemoExecutor:
             return self._calm(leg)
         if leg["protect"]["S"] == "MISSING":                                 # refused: a trade never stays without a stop-loss
             self._emergency_close(leg, now, "the stop-loss was gone and Binance refused a new one")
+        elif self.last_stop_outcome == "rate_limited":
+            self._doubt(leg, now, "its stop-loss is missing and Binance is limiting requests; a new one is tried again every cycle")
         else:
             self._doubt(leg, now, "its stop-loss is missing and a new one is not confirmed")
 
@@ -1317,6 +1330,9 @@ class DemoExecutor:
             return "replaced"
         if (leg.get("restoring") or {}).get("S"):                            # sent, no answer, and a lookup does not settle it either
             return self._replace_alert(leg, now, "the new stop-loss was sent but Binance does not say whether it exists; the old one is cancelled")
+        if self.last_stop_outcome == "rate_limited":                         # not refused: the plan stays on disk and the next cycle places it
+            return self._replace_alert(leg, now, "Binance is limiting requests and did not take the new stop-loss; the old one is cancelled, "
+                                                 "and the new one is tried again every cycle")
         st = self._settle_stop(leg, now)
         if st == "settled":                                                  # the new stop fired at once
             leg.pop("replacing", None)
@@ -1336,6 +1352,7 @@ class DemoExecutor:
     def _replace_new(self, leg, left) -> bool:
         """Place the new stop and see it active. Straight after the confirmed cancel nothing else is asked first: every question makes the time
         without a stop longer. After an interruption the careful way is taken (a new stop may already exist under a recorded id)."""
+        self.last_stop_outcome = None
         if leg["protect"].get("S") != "CANCELLED" or (leg.get("restoring") or {}).get("S"):
             return self._ensure_protection(leg, left, missing_confirmed=True)
         if not self._restore(leg, left):

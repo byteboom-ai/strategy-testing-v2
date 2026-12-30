@@ -143,6 +143,8 @@ class FakeExchange:
         resp = self._route(method, path, q)
         if d == "timeout_processed":
             raise httpx.ReadTimeout("t")
+        if isinstance(d, tuple) and d[0] == "http_processed":       # Binance did it, and still answered with an error
+            return httpx.Response(d[1], json=dict(code=d[2], msg="scripted"))
         return resp
 
     def _route(self, method, path, q):
