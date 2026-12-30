@@ -141,7 +141,13 @@ def test_no_order_safety_or_entry_code_knows_the_decision_layer():
 def test_nothing_reads_the_decision_log_to_act_on_it():
     users = [f.name for f in sorted(SRC.glob("*.py")) + sorted((ROOT / "scripts").glob("*.py")) if "DECISION_FILE" in f.read_text(encoding="utf-8")
              or "decisions.jsonl" in f.read_text(encoding="utf-8")]
-    assert sorted(set(users) - {"run_live.py"}) == ["advisor.py", "tracking.py"]                  # run_live only prints the file's name
+    # run_live only prints the file's name. ai_usage and its script only MEASURE the log (tokens, answer times, cost) for a person to read
+    assert sorted(set(users) - {"run_live.py"}) == ["advisor.py", "ai_usage.py", "ai_usage_report.py", "tracking.py"]
+    for f in (SRC / "ai_usage.py", ROOT / "scripts" / "ai_usage_report.py"):                        # and a reader that measures has no way to act
+        text = f.read_text(encoding="utf-8")
+        for word in ("executor", "ai_actions", "DemoClient", "replace_stop", "close_by", "request(", "advisor import", "import advisor", "DecisionLayer",
+                     "would_do", "safety", "Book", "order"):
+            assert word not in text, (f.name, word)
 
 
 def test_the_stop_moving_code_is_called_from_one_place_only():
