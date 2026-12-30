@@ -71,6 +71,10 @@ not the manager's strategy.
 
 1. **The rule is expensive for strategies that stay in the market.** Closing and reopening every 24h costs fees
    and slippage. Ask whether 24h should really force a re-entry when the signal is still on.
+   `python scripts/hold_rule_study.py` puts numbers on that question, offline: today's rule against no 24-hour close and against two kinds of
+   extension (breakeven only; breakeven and 2% profit), each with and without take-profit. It writes `results_hold_study/REPORT.md` and changes
+   nothing: the rule in `src/config.py` is still 4 to 24 hours, and changing it is the manager's decision. The extension rows use a fixed
+   stand-in rule, not the AI (see `src/hold_study.py`). `tests/test_s4_hold_study.py` proves the engine is unchanged for everything else.
 2. **Funding carry is bound by the rule too** and will probably show a loss (see above). Confirm that this is intended.
 3. **The table gives results, not rules.** The exact entry and exit rules are my standard versions
    (see the docstring at the top of each strategy file). Ask whether the manager has specific ones.

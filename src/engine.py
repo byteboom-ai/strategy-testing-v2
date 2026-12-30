@@ -17,6 +17,8 @@ How it works
 * Inside one candle, if both SL and TP could have been hit, the SL is assumed to hit first.
 * Fees and slippage are charged on every entry and exit. Funding is charged if provided; a settlement
   is only paid to a position that was already open before the settlement instant.
+* `at_limit` is for RESEARCH ONLY (src/hold_study.py) and is off unless a caller passes it. It is asked when a trade reaches
+  its time limit and may give the trade more time and a tighter stop. No strategy and no script that produces results/ passes it.
 """
 from __future__ import annotations
 
@@ -79,6 +81,7 @@ def run_engine(
     name: str = "",
     exec_candles: dict | None = None,
     exec_hours: float | None = None,
+    at_limit=None,
 ) -> BacktestResult:
     """`candles`/`targets`/`bar_hours` are on the signal timeframe; `exec_candles`/`exec_hours` on the 1h grid."""
     syms = list(targets.columns)
@@ -213,8 +216,15 @@ def run_engine(
                     out = (p["sl"], "sl", True)
                 elif lo <= p["tp"]:
                     out = (p["tp"], "tp", False)
-            if out is None and max_h is not None and th[i] + step_h - th[p["i"]] >= max_h - eps:
-                out = (cl, "time", True)
+            if out is None and max_h is not None and th[i] + step_h - th[p["i"]] >= max_h + p.get("extra", 0.0) - eps:
+                more = None if at_limit is None else at_limit(dict(
+                    symbol=s, dir=dr, entry=p["entry"], close=cl, sl=p["sl"], signal=int(d[j]), held=th[i] + step_h - th[p["i"]],
+                    extra=p.get("extra", 0.0)))
+                if more:                               # research only: more time, and a stop that can only move in the trade's favour
+                    p["extra"] = p.get("extra", 0.0) + float(more["hours"])
+                    p["sl"] = max(p["sl"], more["sl"]) if dr == 1 else min(p["sl"], more["sl"])
+                else:
+                    out = (cl, "time", True)
             if out is not None:
                 exit_trade(s, i, out[0], out[1], out[2])
                 again = cfg.reenter_after_time if out[1] == "time" else cfg.reenter_after_sl_tp

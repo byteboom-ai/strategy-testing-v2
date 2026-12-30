@@ -1,0 +1,9 @@
+take_profit,rule,what,net,gross,fees,funding,trades,incomplete,win_rate,avg_hold_h,max_hold_h,max_dd_pct,worst_strategy_dd_pct,held_past_24h,exits
+with_tp,A,Today's rule: closed at 24 hours,-1602.15,-717.27,806.84,-78.04,1473,6,44.3,19.39,24.0,28.85,63.7,0,"{'time': 933, 'sl': 331, 'signal': 113, 'tp': 96}"
+with_tp,B,No 24-hour close: the strategy's exit signal or the stop-loss ends the trade,-999.17,-624.57,282.85,-91.75,599,6,38.6,45.06,646.0,28.39,59.3,233,"{'sl': 306, 'signal': 162, 'tp': 131}"
+with_tp,C1,"24 hours, then 4 hours at a time (72 at most) while protected at breakeven",-1527.99,-824.75,620.4,-82.84,1165,7,29.6,24.34,72.0,28.83,64.0,328,"{'sl': 487, 'time': 406, 'signal': 146, 'tp': 126}"
+with_tp,C2,"As C1, and at least 2% in profit, kept",-1670.61,-830.81,762.68,-77.12,1391,7,44.6,20.55,72.0,29.78,63.4,137,"{'time': 738, 'sl': 411, 'signal': 124, 'tp': 118}"
+no_tp,A,Today's rule: closed at 24 hours,-1540.97,-672.39,786.57,-82.0,1407,6,44.0,20.3,24.0,28.94,64.5,0,"{'time': 997, 'sl': 303, 'signal': 107}"
+no_tp,B,No 24-hour close: the strategy's exit signal or the stop-loss ends the trade,-852.92,-607.8,155.89,-89.24,360,7,31.7,74.15,3588.0,28.47,59.8,147,"{'sl': 196, 'signal': 164}"
+no_tp,C1,"24 hours, then 4 hours at a time (72 at most) while protected at breakeven",-1394.19,-755.62,553.4,-85.17,996,7,26.8,28.46,72.0,29.24,62.4,332,"{'time': 426, 'sl': 423, 'signal': 147}"
+no_tp,C2,"As C1, and at least 2% in profit, kept",-1577.93,-795.05,703.98,-78.9,1240,6,43.5,23.06,72.0,30.29,64.1,170,"{'time': 733, 'sl': 383, 'signal': 124}"

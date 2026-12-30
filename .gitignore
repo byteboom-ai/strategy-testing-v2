@@ -17,3 +17,6 @@ exports/
 !results/detailed_report.csv
 !results/trades_*_4_24h_rule.csv
 deploy/*.env
+
+# the holding-rule study: the report and its two tables are kept, the trade lists can be made again
+results_hold_study/trades_*.csv

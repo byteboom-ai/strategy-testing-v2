@@ -657,3 +657,32 @@ blocked by the limit. Raising the limit is a person's decision.
 **Tested** (`tests/test_s3_ten_coins.py`, fake exchange with the real rules of the ten coins): a long and a short trade on every
 coin (quantity, smallest order, stop price and side, moving the stop, signal exit, a stop that fires, a refused stop, close-all),
 the settings check, the size rules, the readiness report and arming. **Not tested:** a real demo order on any of the eight newer coins.
+
+## 16. The 24-hour rule: an offline study - DONE as a study; the rule itself is unchanged
+
+The 24-hour close is the manager's rule (`src/config.py`, `max_hold_hours = 24`). Nothing in this section changes it.
+`scripts/hold_rule_study.py` runs the saved six months again under four holding rules and writes `results_hold_study/REPORT.md`:
+
+| | Rule |
+|---|---|
+| A | today: closed at 24 hours (and opened again on the next candle when the signal is still on) |
+| B | no 24-hour close: the strategy's exit signal (after the 4-hour minimum) or the stop-loss ends the trade |
+| C1 | 24 hours, then 4 hours at a time, 72 at most, while the stop sits at breakeven with costs |
+| C2 | as C1, and the trade must be, and stay, at least 2% in profit |
+
+Each rule is run with the take-profit of the saved backtest (3 x ATR) and without one, which is how the bot trades. "A with
+take-profit" is the saved backtest itself; the study compares the two, strategy by strategy, before it reports, and says so
+when they differ.
+
+**C1 and C2 are not the AI.** A fixed rule stands in for it: the trade is kept only while the strategy's own signal still points
+the same way. The rows show what the limits around the AI allow and cost, not the quality of Claude's decisions, and nothing the AI
+might do before 24 hours is in them.
+
+**Breakeven or 2%.** The original requirement for staying past 24 hours was protection at breakeven (C1). The settings of the
+bot also require at least 2% profit (`[hold] min_profit = 0.02`, section 14), which is C2. They are different rules with different
+results. The study shows both and chooses neither.
+
+**How it is kept away from everything else.** The engine got one optional argument, `at_limit`, used by `src/hold_study.py` only.
+Without it the engine runs exactly as before; a test compares trades and equity. No strategy, no result script and no file under
+`src/live` passes it or imports the study. The script refuses to write into `data/`, `results/`, the state folders or the code.
+See `tests/test_s4_hold_study.py`.
