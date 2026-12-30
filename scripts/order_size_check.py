@@ -21,6 +21,7 @@ from src.live.demo import DemoClient  # noqa: E402
 from src.live.execution import SymbolRules  # noqa: E402
 from src.live.executor import MARGIN_BUFFER, load_arm  # noqa: E402
 from src.live.feed import LiveFeed, STEP  # noqa: E402
+from src.live.instance import check_state_dir  # noqa: E402
 from src.live.monitor import Monitor  # noqa: E402
 from src.live.settings import LiveSettings  # noqa: E402
 
@@ -48,6 +49,7 @@ def nominal_weights(st, d, row: dict) -> dict:
 def main(argv) -> int:
     caps = [float(argv[i + 1]) for i, a in enumerate(argv) if a == "--capital"] or []
     s = LiveSettings.from_env()
+    check_state_dir(s.state_dir)
     arm = load_arm(s.state_dir)
     if not caps:
         caps = [arm.capital_per_strategy if arm else 1111.07, 300.0]

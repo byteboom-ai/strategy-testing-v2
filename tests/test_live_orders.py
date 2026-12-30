@@ -280,7 +280,7 @@ def arm(tmp_path, symbols=("BTCUSDT",), **kw):
     return a
 
 
-def rig(tmp_path, fx=None, armed=True, mode="demo", folder="exec", **kw):
+def rig(tmp_path, fx=None, armed=True, mode="demo", folder="state/exec", **kw):
     fx = fx or FakeExchange()
     state = tmp_path / "state"
     if armed:
@@ -759,14 +759,14 @@ def test_no_secret_in_any_execution_record(tmp_path, monkeypatch, caplog):
     monkeypatch.setenv("V2_BINANCE_DEMO_API_SECRET", SECRET)
     ex, fx, g = open_trade(tmp_path)
     step(ex, T0 + pd.Timedelta(hours=4), sig(w=0.0))
-    for f in (tmp_path / "exec").glob("*.json"):
+    for f in (tmp_path / "state" / "exec").glob("*.json"):
         assert KEY not in f.read_text() and SECRET not in f.read_text()
     assert KEY not in caplog.text and SECRET not in caplog.text
 
 
 def test_execution_records_are_separate_from_paper_and_dry_run(tmp_path):
     ex, fx, g = open_trade(tmp_path)
-    names = sorted(p.name for p in (tmp_path / "exec").glob("*"))
+    names = sorted(p.name for p in (tmp_path / "state" / "exec").glob("*"))
     assert names == ["exec_book.json", "exec_journal.json", "exec_legs.json", "trades.db"] and not (tmp_path / "live_state.json").exists()
 
 

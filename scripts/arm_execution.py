@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.live.demo import DemoClient  # noqa: E402
 from src.live.demo_setup import SYMBOLS  # noqa: E402
 from src.live.executor import ArmState, disarm, load_arm, write_arm  # noqa: E402
-from src.live.instance import initialized  # noqa: E402
+from src.live.instance import NotOurState, check_state_dir, initialized  # noqa: E402
 from src.live.settings import LiveSettings  # noqa: E402
 
 
@@ -27,6 +27,11 @@ def opt(argv, name, default=None):
 
 def main(argv) -> int:
     s = LiveSettings.from_env()
+    try:
+        check_state_dir(s.state_dir)
+    except NotOurState as e:
+        print("STOPPED:", e)
+        return 2
     cmd = argv[0] if argv else "status"
     if cmd == "status":
         a = load_arm(s.state_dir)

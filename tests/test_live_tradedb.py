@@ -6,6 +6,7 @@ from contextlib import closing
 import pandas as pd
 
 from scripts.export_trades_db import export
+from src.live.instance import claim_state_dir
 from src.live.tradedb import DB_FILE, TradeDB
 from tests.test_live_orders import H, T0, open_trade, rig, sig, step
 
@@ -47,8 +48,8 @@ def test_restart_fills_gaps_without_duplicates_and_keeps_trades_dropped_from_jso
 
 
 def test_a_broken_database_never_stops_trading(tmp_path):
-    folder = tmp_path / "exec"
-    folder.mkdir()
+    folder = tmp_path / "state" / "exec"
+    folder.mkdir(parents=True)
     (folder / DB_FILE).write_text("this is not a database, just some text that is long enough to be read as a header" * 20)
     ex, fx, g = closed_trade(tmp_path)
     assert g.halted() is None and json.loads(ex.legs_path.read_text())["trades"]
@@ -57,6 +58,7 @@ def test_a_broken_database_never_stops_trading(tmp_path):
 
 def test_export_applies_corrections_and_leaves_state_untouched(tmp_path):
     state, folder = tmp_path / "state", tmp_path / "state" / "demo_exec"
+    claim_state_dir(state)
     folder.mkdir(parents=True)
     t = dict(time="2026-12-22T05:57:02+00:00", key="0:BTC", strategy="Test", coin="BTC", side="long", qty="1", net_pnl=0, hold_hours=1, reason="test")
     (folder / "exec_legs.json").write_text(json.dumps(dict(trades=[t])))
@@ -66,4 +68,4 @@ def test_export_applies_corrections_and_leaves_state_untouched(tmp_path):
     assert export(state, out) == dict(trades=1, orders=0, safety_events=0)
     assert q(out, "SELECT net_pnl, is_test, opened_at FROM trades") == [(-0.1, 1, "2026-12-22T04:57:02+00:00")]
     assert q(out, "SELECT * FROM strategy_summary") == [] and sorted(p.name for p in folder.iterdir()) == before
-    assert TradeDB(out).write() is True
+    assert TradeDB(out, None).write() is True

@@ -219,6 +219,11 @@ open of that trade is ever sent (see `docs/V2_DESIGN.md`, section 5). The profit
 Trade database: `state_v2/demo_exec/trades.db` (SQLite: `trades`, `orders`, `safety_events`, view `strategy_summary`) is a permanent copy of the
 JSON records for reading and sharing; the bot never reads it. `python scripts/export_trades_db.py` writes a shareable copy to `exports/trades_v2.db`.
 
+**Version 2 has its own database.** Every database it writes carries Version 2's mark, and a file is refused, unopened for writing and unchanged, when it lies
+outside the marked `state_v2/` folder or belongs to anything else, such as Version 1's `trades.db`. The scripts refuse a state folder that is not Version 2's.
+Once a day the records and the database are copied to `state_v2/backups/<date>/`; nothing there is replaced or deleted by the bot.
+`tests/test_v2_database_isolation.py` proves this, including a full bot run in which every file access is traced.
+
 Emergency stop: `python scripts/emergency_stop.py halt|status|resume --yes|flatten-plan`.
 
 ## Strategy results panel (display only)

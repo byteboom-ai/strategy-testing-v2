@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from src.live.instance import NotOurState, check_state_dir  # noqa: E402
 from src.live.settings import LiveSettings  # noqa: E402
 
 STATE = LiveSettings.from_env().state_dir / "demo_exec"
@@ -46,6 +47,10 @@ def rows():
 
 
 def main() -> None:
+    try:
+        check_state_dir(STATE.parent)
+    except NotOurState as e:
+        raise SystemExit(f"STOPPED: {e}") from None
     data = rows()
     if not data:
         print("No demo trades recorded yet.")

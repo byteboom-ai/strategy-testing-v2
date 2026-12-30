@@ -140,7 +140,7 @@ def test_overdue_exit_does_not_wait_for_the_first_reconciliation_or_for_fresh_pr
 
 def test_overdue_position_is_still_closed_if_the_book_file_was_lost_while_offline(tmp_path):
     ex, fx, g = open_trade(tmp_path)
-    (tmp_path / "exec" / "exec_book.json").unlink()
+    (tmp_path / "state" / "exec" / "exec_book.json").unlink()
     ex2, _, g2 = rig(tmp_path, fx=fx)
     late = T0 + pd.Timedelta(hours=40)
     rec = ex2.reconcile_and_repair(fx.state(), late)                                   # the book position is rebuilt from the order record

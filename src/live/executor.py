@@ -29,6 +29,7 @@ from pathlib import Path
 import pandas as pd
 
 from .accounting import FUNDING_GRACE_MS, holders_at, order_cost, split_funding, trade_result
+from .backup import daily_backup
 from .book import Book
 from .execution import Journal, SymbolRules, _fmt, client_ids
 from .orders import ALGO, FUNDING_RATE, INCOME, ORDER, TRADES, ExecutionDisabled, InvalidOrder, OrderClient
@@ -184,10 +185,11 @@ class DemoExecutor:
         self.trades: list[dict] = []
         self.funding: dict = dict(seen={}, checked_until=None, unallocated=[])     # which payments were already shared out over the trades
         self._funding_next = None
+        self._backup_day = None
         self.last_write = 0.0                      # when the last order change was sent (wall clock)
         self.signal_prices = None                  # production prices, ONLY to compare with the demo price before an entry
         self._load()
-        self.db = TradeDB(self.folder / DB_FILE)  # permanent copy for reading and sharing; never read by the bot
+        self.db = TradeDB(self.folder / DB_FILE, self.state_dir)  # permanent copy for reading and sharing; never read by the bot
         self.db.write(self.effective_trades(), self.journal.records, safety.events() if safety else ())
         self.journal.on_change = lambda r: self.db.write(orders=[r])
         if safety is not None:
@@ -1536,6 +1538,10 @@ class DemoExecutor:
     def step(self, now, sigs, px, c1h, prices_ok=True, signal_prices=None) -> None:
         """px / c1h: DEMO prices and candles. signal_prices: production prices, used only for the 1% comparison before an entry."""
         refuse_production(px)
+        day = pd.Timestamp(now).date()
+        if day != self._backup_day:                                      # once per day (and per run): a copy of our own records
+            self._backup_day = day
+            daily_backup(self.state_dir, self.folder, now)
         self.signal_prices = signal_prices
         arm = load_arm(self.state_dir)
         self.book.capital = arm.capital_per_strategy if arm else 0.0     # not armed -> size 0 -> nothing can open
@@ -1573,7 +1579,7 @@ class DemoExecutor:
         for r in self.journal.records:
             kinds[r["status"]] = kinds.get(r["status"], 0) + 1
         return dict(mode="demo", journaled=len(self.journal.records), by_status=kinds, open_legs=len(self.legs), trades=len(self.trades),
-                    duplicates_refused=self.journal.duplicates_refused,
+                    duplicates_refused=self.journal.duplicates_refused, database_problem=self.db.problem,
                     funding=dict(unallocated=float(sum(Decimal(u["amount"]) for u in self.funding["unallocated"])), error=self.funding.get("error")), armed=load_arm(self.state_dir) is not None)
 
 

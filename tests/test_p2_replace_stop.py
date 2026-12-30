@@ -214,7 +214,7 @@ def test_crash_after_the_plan_was_written_and_before_the_cancel_the_old_stop_sim
     fx.crash = ("before", lambda m, p: (m, p) == ("DELETE", ALGO))
     with pytest.raises(Crash):
         ex.replace_stop(A, NEW, T0 + M, PRICE)
-    saved = json.loads((tmp_path / "exec" / "exec_legs.json").read_text(encoding="utf-8"))["legs"][A]["replacing"]
+    saved = json.loads((tmp_path / "state" / "exec" / "exec_legs.json").read_text(encoding="utf-8"))["legs"][A]["replacing"]
     assert saved["stage"] == "planned" and saved["new_price"] == "44600" and saved["old_price"] == "44260"
     n = len(fx.requests)
     ex2, g2 = restart(tmp_path, fx, T0 + 2 * M)

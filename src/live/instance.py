@@ -71,6 +71,21 @@ def claim_state_dir(state_dir: Path) -> dict:
     return m
 
 
+def check_state_dir(state_dir: Path) -> None:
+    """For tools that only look, or that change one file: refuses a folder that holds files but is not Version 2's. Writes nothing."""
+    d = Path(state_dir)
+    if read_marker(d) is None and d.exists() and any(d.iterdir()):
+        raise NotOurState(f"{d} already holds files but no Version 2 marker. Version 2 will not use another program's state folder")
+
+
+def require_inside(path: Path, state_dir: Path) -> None:
+    """The file really lies (links followed) inside a folder that carries Version 2's marker; anything else is refused, unopened."""
+    if read_marker(state_dir) is None:
+        raise NotOurState(f"{state_dir} carries no Version 2 marker")
+    if not Path(path).resolve().is_relative_to(Path(state_dir).resolve()):
+        raise NotOurState(f"{path} is outside Version 2's state folder {state_dir}")
+
+
 def initialized(state_dir: Path) -> bool:
     """True once the first-start check has passed. Damaged or foreign marker = False (no orders)."""
     try:

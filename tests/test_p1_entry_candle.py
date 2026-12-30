@@ -206,7 +206,7 @@ def test_the_fill_time_survives_a_restart_and_a_lost_book(tmp_path, side):
 @SIDES
 def test_a_trade_found_again_after_a_crash_right_behind_the_entry_keeps_its_fill_time(tmp_path, side):
     ex, fx = enter(tmp_path, side)
-    (tmp_path / "exec" / "exec_book.json").unlink()                                # the program ended before the book was written
+    (tmp_path / "state" / "exec" / "exec_book.json").unlink()                                # the program ended before the book was written
     again = rig(tmp_path, fx=fx)[0]
     again.book.started_at = D.isoformat()
     again.step(D + SEC, [sig(w=side)], {"BTC": 45000.0}, {}, prices_ok=True)      # the same signal in the same hour: the trade is taken over, not doubled
@@ -250,7 +250,7 @@ def test_an_entry_whose_answer_was_lost_gets_its_real_fill_time_later_and_keeps_
     ex.step(D, [sig(w=side)], {"BTC": 45000.0}, {}, prices_ok=True)
     assert ex.legs["1:BTC"]["state"] == "UNKNOWN"
     ex.finish_interrupted_entries(H11 + M)
-    saved = json.loads((tmp_path / "exec" / "exec_book.json").read_text(encoding="utf-8"))["positions"]["1:BTC"]
+    saved = json.loads((tmp_path / "state" / "exec" / "exec_book.json").read_text(encoding="utf-8"))["positions"]["1:BTC"]
     for pos in (ex.book.positions["1:BTC"], saved):                                # also on disk at once: a restart may come at any moment
         assert pd.Timestamp(pos["fill_time"]) == FILL and pos["entry_price"] == pytest.approx(45000.0 + side * 10)
     check_from_here(rig(tmp_path, fx=fx)[0], fx, side)
