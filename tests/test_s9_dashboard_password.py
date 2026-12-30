@@ -111,17 +111,18 @@ def test_the_password_comes_from_the_environment_and_never_shows_in_repr(monkeyp
     assert "V2_DASHBOARD_PASSWORD" in st.SECRET_NAMES                        # so it is cut out of every log line
 
 
-def test_the_coolify_file_holds_no_value_and_demands_the_keys_and_the_password():
+def test_the_coolify_file_holds_no_value_and_demands_the_keys():
     text = (ROOT / "docker-compose.coolify.yml").read_text(encoding="utf-8")
     code = "\n".join(line.split("#")[0] for line in text.splitlines())
-    for name in ("V2_BINANCE_DEMO_API_KEY", "V2_BINANCE_DEMO_API_SECRET", "V2_DASHBOARD_PASSWORD"):
+    for name in ("V2_BINANCE_DEMO_API_KEY", "V2_BINANCE_DEMO_API_SECRET"):
         assert f"{name}: ${{{name}:?}}" in code                              # Coolify refuses to deploy while it is empty
+    assert "V2_DASHBOARD_PASSWORD: ${V2_DASHBOARD_PASSWORD:-}" in code       # the owner's choice; empty = the dashboard asks for nothing
     assert "V2_EXECUTION_MODE: ${V2_EXECUTION_MODE:-off}" in code            # sends nothing unless someone chooses otherwise
     assert "ports:" not in code and "env_file" not in code                   # reached through the proxy only; no keys file
     assert "state_v2:/app/state_v2" in code                                  # the records outlive a redeploy
     assert "ANTHROPIC" not in code                                           # the AI credential is not part of this step
     for value in re.findall(r":\s*\$\{[A-Z0-9_]+:-([^}]*)\}", code):
-        assert value in ("demo", "off", "admin")
+        assert value in ("demo", "off", "admin", "")
 
 
 def test_dockers_health_check_asks_the_open_address():

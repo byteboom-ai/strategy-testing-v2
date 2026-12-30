@@ -792,7 +792,8 @@ What is in the repository for this: `docker-compose.coolify.yml`, the dashboard 
 * **The dashboard password.** Behind a proxy the page can be reached by anyone who knows the address. With `V2_DASHBOARD_PASSWORD` set, the
   server answers 401 to every request without the right name and password (HTTP Basic, compared in constant time). The password is read in
   `settings.py` only, is kept out of `repr`, and is on the list of values that are cut out of every log line. Without a password nothing
-  changes; a start on a non-local address without one prints a warning. Over plain `http://` the password travels unencrypted: give the
+  changes; a start on a non-local address without one prints a warning. In the Coolify file the password may be left empty (the owner's
+  choice, 30 December 2026): the page then shows the balance and the trades to anyone who has the address, and can still change nothing. Over plain `http://` the password travels unencrypted: give the
   service an `https://` domain in Coolify.
 * **`/healthz`** is what Docker's health check asks. It needs no password and answers only `{"ok": true}`.
 * **Records.** They are not in the repository. A new server starts with an empty `state_v2` volume: the first start needs an empty demo

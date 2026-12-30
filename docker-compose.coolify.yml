@@ -18,9 +18,10 @@ services:
       V2_BINANCE_TRADING_MODE: ${V2_BINANCE_TRADING_MODE:-demo}
       # off = sends nothing (the first deploy should use this) | demo = sends orders to the Binance DEMO account, once armed
       V2_EXECUTION_MODE: ${V2_EXECUTION_MODE:-off}
-      # The dashboard is reached through Coolify's proxy, so it must ask for a name and a password.
+      # The dashboard is reached through Coolify's proxy. With a password here it asks for this name and password.
+      # Left empty, it asks for nothing: anyone who has the address can read the balance and the trades (they can change nothing).
       V2_DASHBOARD_USER: ${V2_DASHBOARD_USER:-admin}
-      V2_DASHBOARD_PASSWORD: ${V2_DASHBOARD_PASSWORD:?}
+      V2_DASHBOARD_PASSWORD: ${V2_DASHBOARD_PASSWORD:-}
     volumes: ["state_v2:/app/state_v2"]      # the trade records. Deleting this volume deletes them.
     restart: unless-stopped
     stop_grace_period: 30s
