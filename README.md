@@ -266,6 +266,12 @@ moving the stop, signal exit, a fired stop, a refused stop, and close-all. All o
 
 Emergency stop: `python scripts/emergency_stop.py halt|status|resume --yes|flatten-plan|close-all`.
 
+**The AI is off, and is measured before anything is raised.** `config/v2.toml` ships with `[ai] mode = "off"`, `execute = false` and
+`[hold] extension_enabled = false`. `python scripts/ai_usage_report.py` is a read-only report from `state_v2/decisions.jsonl`: tokens in and out,
+answer times, cost per question and per day against the daily budget, questions per trade per day against their limits, and what went wrong. It sends no
+question, changes no setting and writes no file. Until the bot has run with real Claude in "records only" mode (which needs approval), it reports that
+there is nothing to measure. No limit and no budget is raised before it says "ENOUGH TO JUDGE". See `docs/V2_DESIGN.md`, section 17.
+
 ## Strategy results panel (display only)
 The dashboard has a "Strategy results" table: per strategy closed trades, win rate, net P&L after fees and funding, average per trade, open trades,
 how trades closed (stop-loss / signal / 24h limit), the backtest next to it, and a verdict that only appears after 10

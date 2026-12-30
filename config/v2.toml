@@ -91,7 +91,9 @@ funding_max_age_seconds = 900   # funding counts as known only if the bot read i
 # trade stays for ONE period only if Claude's checked answer says keep it AND the trade is in profit by min_profit AND its confirmed
 # stop is at or beyond breakeven with costs AND reconciliation is clean and recent. Otherwise it is closed at the limit as always.
 [hold]
-extension_enabled = true        # false = every trade is closed at 24 hours, whatever the advisor says
+extension_enabled = false       # false = every trade is closed at 24 hours, whatever the advisor says.
+                                # OFF until the manager has decided about the 24-hour rule (numbers: results_hold_study/REPORT.md).
+                                # true is only the second of two switches: [ai] mode = "real" and execute = true are needed as well
 min_profit = 0.02               # price return from the real fill price (1x) an extended trade must have, and keep
 period_hours = 4                # one extension lasts this long; then a new decision is needed
 review_lead_minutes = 45        # Claude is asked this long before a limit is reached

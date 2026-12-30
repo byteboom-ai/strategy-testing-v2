@@ -532,6 +532,8 @@ from the next hour.
 
 * Without an extension every trade is closed at 24 hours, as before. Extensions exist only when Python acts on decisions
   (`execute = true`, real mode). With `execute = false` the 24-hour limit holds for every trade, whatever the advisor says.
+* The shipped setting is `[hold] extension_enabled = false`: no trade is held past 24 hours, also with `execute = true`. It stays
+  off until the manager has decided about the 24-hour rule (section 16). Switching it on is a second, separate decision.
 * Shortly before the limit (45 minutes) the real advisor is asked once whether the trade may stay. A trade below +2% is not
   asked about: no answer could extend it.
 * The trade stays for **one period of 4 hours** only if all of this holds: the advisor's checked answer to that review says
@@ -603,8 +605,10 @@ Each step is a config change and a restart. Go on only when the step before look
    `"mode": "real"`, the model name, tokens, cost, latency, and a sensible reason. Nothing is done with the decision: no stop
    moves, no trade is closed on it, and no trade is held past 24 hours. Let it run for a day; compare the cost with the budget.
    If the first call fails with `bad_request`, set `structured_output = false` and report it.
+   Then run `python scripts/ai_usage_report.py` (section 17): the real tokens, answer times and cost, and how close each limit
+   came. No limit and no budget is raised before that report says "ENOUGH TO JUDGE" and a person has read it.
 4. **Real, acting.** Only after step 3 looks right: `execute = true`. Start. Expect "Python ACTS on a decision" and
-   "Holding past 24h: possible". Watch
+   "Holding past 24h: possible" (only if `[hold] extension_enabled` was switched on as well; shipped: off). Watch
    `actions.jsonl`; after a stop update, confirm on the Binance demo site that the trade has exactly one stop at the new price.
 5. **24 hours.** Let one trade reach its limit. Check `hold.jsonl`: either a grant with its reason or a refusal with its
    reason, and that the trade was closed when the rule says so.
@@ -686,3 +690,26 @@ results. The study shows both and chooses neither.
 Without it the engine runs exactly as before; a test compares trades and equity. No strategy, no result script and no file under
 `src/live` passes it or imports the study. The script refuses to write into `data/`, `results/`, the state folders or the code.
 See `tests/test_s4_hold_study.py`.
+
+## 17. Measuring the AI before raising anything - BUILT as a read-only report; no real figures yet
+
+The limits around the advisor are first values: 1 USD per day, at most 10 questions per trade per day (only important ones from
+the 6th), answers of at most 3,000 tokens, 45 seconds per answer. None of them is raised on a guess.
+
+`python scripts/ai_usage_report.py` (`src/live/ai_usage.py`) reads `state_v2/decisions.jsonl`, where the bot records every
+question it sent, and shows:
+
+| Figure | From the records |
+|---|---|
+| Tokens in and out per question | middle value, 95% mark, largest, total |
+| Time per answer | middle value, 95% mark, slowest; how many came close to or passed the time limit |
+| Cost | per question and per UTC day, as a share of the daily budget; questions not asked because the budget was used up |
+| Questions per trade per day | the most on one trade; how often the limits held a question back |
+| What went wrong | answers cut off at the length limit, no answer in time, lost answers, rejected answers |
+
+It ends with one of two lines. "NOT ENOUGH TO JUDGE YET" when there are fewer than 30 billed answers, 2 days or 3 trades. Otherwise
+"ENOUGH TO JUDGE", with the limits that were reached or came within 80%, or the plain statement that none was.
+
+The report sends no question, needs no key, changes no setting and writes no file; it does not repair or move a damaged line of
+the log. With `mode = "off"` (the shipped setting) or `"mock"` there is nothing real to measure, and it says exactly that. Real
+figures need the stage "real, records only" of section 14, which has to be approved first. See `tests/test_s5_ai_usage.py`.
