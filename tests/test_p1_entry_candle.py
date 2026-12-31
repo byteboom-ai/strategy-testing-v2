@@ -131,20 +131,17 @@ def test_random_price_paths_a_stop_never_comes_from_before_the_entry_and_none_af
         full = hit[hit.index >= at.ceil("1h")]                                     # touched in a candle that opened at or after the fill
         b = book()
         go(b, at, w=side)
+        b.positions["1:BTC"]["tp"] = None                                          # the stop alone is under test; the take-profit: test_s17
         for t in pd.date_range(at.ceil("1h"), periods=6, freq="h"):
             if t == at or t > path.index[-1]:
                 continue
             go(b, t, w=side, price=float(path[t]), c={"BTC": c1h[c1h.index < t]})
             real = hit[(hit.index > at) & (hit.index <= t)]
-            if b.closed and b.closed[0]["reason"] == "tp":                         # the take-profit, 300 away: only on the price of this moment,
-                assert (float(path[t]) - 1000) * side >= 300 and not len(full[full.index < t])      # and never in place of a stop that was touched
-                break
             if b.closed:
                 assert b.closed[0]["reason"] == "sl" and len(real)                 # never without a real touch after the entry
                 break
             assert not len(full[full.index < t])                                  # a touch in a full candle is found at its close
-        if not b.closed or b.closed[0]["reason"] == "sl":
-            seen["stopped" if b.closed else "never"] += 1
+        seen["stopped" if b.closed else "never"] += 1
         seen["before_the_entry"] += len(hit[(hit.index < at) & (hit.index >= at.floor("1h"))]) > 0
     assert min(seen.values()) >= 20, seen                                         # all three situations really occurred
 
