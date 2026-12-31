@@ -326,8 +326,13 @@ class Book:
             # stop-loss first. Candles also cover the time the app was off, but only those that OPENED at or after the entry fill count: the high
             # and low of the hour in which it filled may be older than the trade. The live price below (and, for a demo trade, the stop order
             # on the exchange) watches the rest of that hour. Demo trades carry Binance's own fill time, paper trades fill when they are entered.
+            # A stop that was MOVED (pos["sl_since"]) is judged the same way: only candles that opened at or after the move can have reached
+            # the new price. Older candles saw the old stop, and their lows and highs were never tested against the new one.
             if c1h is not None and len(c1h):
-                seg = c1h[c1h.index >= _ts(pos.get("fill_time") or pos["entry_time"])]
+                since = _ts(pos.get("fill_time") or pos["entry_time"])
+                if pos.get("sl_since"):
+                    since = max(since, _ts(pos["sl_since"]))
+                seg = c1h[c1h.index >= since]
                 if ((seg["low"] <= pos["sl"]) if dr > 0 else (seg["high"] >= pos["sl"])).any():
                     return "sl", pos["sl"]
             if prices_ok and price is not None and (price - pos["sl"]) * dr <= 0:

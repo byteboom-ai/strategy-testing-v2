@@ -988,3 +988,19 @@ does not state the figure for an open position, nothing changes (the old figure 
 
 **What changes for the owner.** The dashboard total includes open trades. The daily loss limit is stricter than before: an open loss
 now counts toward the 2%, as the design always said ("fraction of futures equity").
+
+## 25. A moved stop-loss closed the trade at once (31 December 2026) - FIXED; tested with a fake exchange, not yet seen on the server
+
+**What was wrong.** On 30 and 31 December the advisor moved the stop-loss of two winning Top-3 trades up (BTC long at 22:28 UTC, ETH long
+at 01:38 UTC). Both were closed at market seconds later, recorded as "stop-loss", although the price was far above the new stop (ETH:
+new stop 1,589.50, sold at 1,639.72). The book checks the 1h candles since the entry for a low under the stop, so that a stop reached
+while the program was off is not missed. After a move it compared those OLD candles with the NEW stop. A trade whose stop is raised past
+its own entry has always been lower than that at some hour since it opened, so every such move ended the trade. A stop update worked as
+an exit. Both trades closed in profit (+1.22 and +2.48 USDT) and were opened again an hour later, at the cost of two more fees.
+
+**The fix.** The executor writes the time of the move next to the new stop (`sl_since`, in the book position). The candle check counts
+only candles that opened at or after it, the same rule as for the entry fill (section on the entry candle). The live price, checked every
+cycle, and the stop order on Binance are unchanged, so a moved stop that is really reached closes the trade as before.
+
+**What changes for the owner.** A stop moved by the advisor now only protects the trade; it no longer closes it. Tests:
+`tests/test_s14_moved_stop_candles.py` (the executor test fails without the fix, exactly as on the server).

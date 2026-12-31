@@ -1493,10 +1493,10 @@ class DemoExecutor:
             leg.pop("stop_unconfirmed", None)
             p = self.book.positions.get(key)
             if p is not None and self._is_book_position(key, leg["ids"]["E"]):
-                p["sl"] = float(leg["sl_price"])
+                p["sl"], p["sl_since"] = float(leg["sl_price"]), _iso(now)      # candles from before the move never count against the new stop
                 self.book.save()
             if leg.get("book_pos"):
-                leg["book_pos"]["sl"] = float(leg["sl_price"])
+                leg["book_pos"]["sl"], leg["book_pos"]["sl_since"] = float(leg["sl_price"]), _iso(now)
             gap = round(max(time.time() - rp["cancel_sent"], 0.0), 3)
             leg.setdefault("stop_moves", []).append(dict(time=_iso(now), old=rp["old_price"], new=rp["new_price"], old_id=rp["old_cid"],
                                                          new_id=leg["ids"]["S"], uncovered_s=gap))
