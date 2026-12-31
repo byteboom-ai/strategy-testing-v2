@@ -29,9 +29,9 @@ from tests.test_live_orders import RULES, T0
 from tests.test_p3_isolation import World
 
 H = 3600
-UP = dict(decision="UPDATE_STOP_LOSS", stop_price=45073.1)
+UP = dict(decision="HOLD")           # the trade goes on: the bot moves the stop-loss to 1.5 x ATR (500) under the price, 46400 - 750
 GOOD = 46400.0
-NEW_STOP = {"S1-1-BTC-L-26122210-V2": ("0.0123", "45073.1")}
+NEW_STOP = {"S1-1-BTC-L-26122210-V2": ("0.0123", "45650")}
 OLD_STOP = {"S-1-BTC-L-26122210-V2": ("0.0123", "44260")}
 
 
@@ -102,7 +102,7 @@ def wired(tmp_path, monkeypatch, *answers, mode="real", execute=True, extension=
 
 
 def held_back(tmp_path, monkeypatch, **kw):
-    """One hour in at +3%: the advisor's answer (move the stop to 45073.1) is ready but has not been looked at yet. -> (w, look)"""
+    """One hour in at +3%: the advisor's answer (HOLD) is ready but has not been looked at yet. -> (w, look)"""
     release = threading.Event()
 
     def slow(request):
@@ -200,7 +200,8 @@ def test_wired_by_the_start_script_a_real_mode_decision_moves_the_stop_and_then_
     go(w, price=GOOD, seconds=1 * H)
     (r,) = records(tmp_path)
     assert r["mode"] == "real" and r["outcome"] == "accepted" and r.get("act") is True
-    assert [(a["done"], a["result"]) for a in actions(tmp_path)] == [(True, "replaced")] and stops(w) == NEW_STOP
+    assert [(a["done"], a["result"]) for a in actions(tmp_path)] == [(True, "moved")] and stops(w) == NEW_STOP
+    assert w.ex.book.positions["1:BTC"]["tp"] == 47900.0              # and the take-profit to 3 x ATR above it
     auth = w.provider.seen[0]["headers"]["authorization"]
     assert auth == f"Bearer {TOKEN}" and w.provider.seen[0]["url"].startswith("https://api.anthropic.com/")
     to(w, 23.4)
@@ -218,7 +219,7 @@ def test_wired_with_execute_false_the_same_answers_change_nothing_on_the_exchang
     n = len(w.writes())
     go(w, price=GOOD, seconds=1 * H)
     (r,) = records(tmp_path)
-    assert r["mode"] == "real" and r["outcome"] == "accepted" and "act" not in r and "recorded only, not done" in r["would_do"]
+    assert r["mode"] == "real" and r["outcome"] == "accepted" and "act" not in r and "nothing" in r["would_do"]
     assert actions(tmp_path) == [] and stops(w) == OLD_STOP and w.writes()[n:] == [] and w.layer.outbox == []
     to(w, 23.4)
     assert len(w.provider.seen) == 1                                 # no holding review is asked (and paid) for: it could extend nothing
@@ -285,13 +286,13 @@ def test_the_wired_actor_reads_the_demo_mark_price_of_the_trades_own_symbol_righ
     assert a["done"] is True and stops(w) == NEW_STOP
 
 
-def test_a_stop_above_the_price_just_read_is_refused_by_the_wired_actor(tmp_path, monkeypatch):
+def test_the_new_prices_are_counted_from_the_price_just_read_not_from_the_one_in_the_question(tmp_path, monkeypatch):
     w, look = held_back(tmp_path, monkeypatch)
-    w.client.price = 45060.0                                         # the price fell under the proposed stop while the advisor was thinking
+    w.client.price = 45060.0                                         # the price fell while the advisor was thinking
     look()
-    assert stops(w) == OLD_STOP
     (a,) = actions(tmp_path)
-    assert a["done"] is False and a["code"] == "stop_too_close"
+    assert a["done"] is True and a["checks"]["price"] == 45060.0 and list(stops(w).values()) == [("0.0123", "44310")]        # 45060 - 750, not 46400 - 750
+    assert w.ex.book.positions["1:BTC"]["tp"] == 46560.0
 
 
 def test_the_wired_actor_does_nothing_once_the_arming_file_is_gone(tmp_path, monkeypatch):

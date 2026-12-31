@@ -48,7 +48,7 @@ def test_hold_leaves_the_stop_and_everything_else_untouched(tmp_path):
     go(w, price=45500.0)
     (r,) = records(tmp_path)
     assert r["decision"] == "HOLD" and r["outcome"] == "accepted" and r["mode"] == "real" and not r.get("act")
-    assert sent_since(w, n) == [] and stops(w) == OLD and actions(tmp_path) == [] and w.reads.calls == []
+    assert sent_since(w, n) == [] and stops(w) == OLD and actions(tmp_path) == []        # (a trade without take-profit)
 
 
 def test_a_valid_update_moves_the_stop_with_the_existing_cancel_first_replacement(tmp_path):

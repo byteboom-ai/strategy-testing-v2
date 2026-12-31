@@ -94,10 +94,8 @@ def test_the_settings_file_keeps_its_mode_and_nothing_is_written(monkeypatch, tm
     assert (ROOT / "config" / "v2.toml").read_bytes() == before and b'mode = "off"' in before and not (tmp_path / "state").exists()
 
 
-def test_a_stop_update_goes_through_the_bots_own_checks(monkeypatch, tmp_path):
-    good = Run(monkeypatch, tmp_path, answer(decision="UPDATE_STOP_LOSS", stop_price=45100.0))
-    assert good.go(*GO) == 0 and "ACCEPT it: UPDATE_STOP_LOSS at 45100" in good.text
-    for price, code in ((44000.0, "stop_not_better"), (45100.05, "off_grid"), (45900.0, "stop_too_close"), (44900.0, "below_breakeven")):
+def test_an_answer_that_names_a_stop_price_is_rejected_as_the_bot_does(monkeypatch, tmp_path):
+    for price, code in ((45100.0, "names_a_price"), (44000.0, "names_a_price"), (45100.05, "names_a_price")):       # Claude gives a signal only
         bad = Run(monkeypatch, tmp_path, answer(decision="UPDATE_STOP_LOSS", stop_price=price))
         assert bad.go(*GO) == 1 and f"REJECT it ({code})" in bad.text and "the stop-loss would stay as it is" in bad.text
 

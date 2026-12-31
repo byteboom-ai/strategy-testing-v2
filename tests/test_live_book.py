@@ -1,4 +1,4 @@
-"""Paper-position rules: 4-24h, stop-loss immediately (no take-profit), no duplicates, restart safety."""
+"""Paper-position rules: 4-24h, stop-loss and take-profit immediately, no duplicates, restart safety."""
 import json
 
 import pandas as pd
@@ -39,7 +39,7 @@ def test_one_entry_no_matter_how_often_it_is_evaluated():
         go(b, T0 + pd.Timedelta(minutes=k))
     assert len(b.positions) == 1 and len([e for e in b.events if e["kind"] == "entry"]) == 1
     p = b.positions["1:BTC"]
-    assert p["entry_price"] == 1000 and p["sl"] == pytest.approx(850) and "tp" not in p   # 1.5 x ATR 100; no take-profit
+    assert p["entry_price"] == 1000 and p["sl"] == pytest.approx(850) and p["tp"] == pytest.approx(1300)   # stop 1.5 x ATR 100, take-profit 3 x ATR
 
 
 def test_signal_exit_is_not_allowed_before_four_hours():
@@ -59,13 +59,19 @@ def test_signal_exit_needs_the_exit_signal_to_still_exist_after_four_hours():
     assert "1:BTC" in b.positions
 
 
-def test_the_stop_loss_is_active_immediately_and_a_big_gain_closes_nothing():
+def test_the_stop_loss_is_active_immediately_and_the_take_profit_takes_a_big_gain():
     b = book(); go(b, T0)
     go(b, T0 + pd.Timedelta(minutes=10), price=849.0)
     assert not b.positions and b.closed[-1]["reason"] == "sl"
     b2 = book(); go(b2, T0)
-    go(b2, T0 + 2 * H, price=1301.0, c=candles([(T0.floor("1h") + H, 1400.0, 990.0)]))                     # Version 1 took its profit here
+    go(b2, T0 + 2 * H, price=1299.0, c=candles([(T0.floor("1h") + H, 1400.0, 990.0)]))     # a candle's high is no price the bot can sell at
     assert "1:BTC" in b2.positions and not b2.closed
+    go(b2, T0 + 2 * H + pd.Timedelta(minutes=1), price=1301.0)                             # the live price is at the take-profit (1300)
+    assert not b2.positions and b2.closed[-1]["reason"] == "tp" and b2.closed[-1]["exit_price"] == 1301.0
+    b3 = book(); go(b3, T0, w=-1.0)
+    assert b3.positions["1:BTC"]["tp"] == pytest.approx(700)
+    go(b3, T0 + pd.Timedelta(minutes=10), price=699.0)
+    assert not b3.positions and b3.closed[-1]["reason"] == "tp"
 
 
 def test_short_stop_loss():

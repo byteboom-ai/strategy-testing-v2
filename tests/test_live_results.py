@@ -48,7 +48,7 @@ def test_per_strategy_statistics_are_exact():
     assert a["net"] == 1.5 and a["gross"] == pytest.approx(1.65) and a["fees"] == pytest.approx(0.15) and a["avg_net"] == 0.5
     assert a["funding"] == pytest.approx(-0.02)
     assert a["best"] == 2.0 and a["worst"] == -1.0 and a["avg_hold"] == pytest.approx(13.3, abs=0.05)
-    assert a["exits"] == dict(sl=1, signal=1, time=1, other=0) and a["return_pct"] == pytest.approx(100 * 1.5 / 300, abs=1e-3)
+    assert a["exits"] == dict(sl=1, tp=0, signal=1, time=1, other=0) and a["return_pct"] == pytest.approx(100 * 1.5 / 300, abs=1e-3)
     assert rows[2]["net"] == -4.0 and rows[2]["wins"] == 0
     b = rows[3]
     assert b["trades"] == 0 and b["net"] == 0 and b["win_rate"] is None and b["avg_net"] is None and b["verdict_kind"] == "none"
@@ -114,7 +114,7 @@ def test_csv_export_has_one_row_per_strategy_with_live_and_backtest_columns():
     data = list(csv.DictReader(io.StringIO(rs.to_csv(rows))))
     assert [d["strategy_id"] for d in data] == ["1", "2", "3"] and list(data[0]) == rs.CSV_COLUMNS
     assert data[0]["closed_trades"] == "2" and data[0]["net_pnl_usd"] == "1.0" and data[0]["exits_signal"] == "1" and data[0]["funding_usd"] == "0.03"
-    assert not [c for c in data[0] if "take_profit" in c]
+    assert data[0]["exits_take_profit"] == "0" and data[0]["exits_stop_loss"] == "1"
     assert data[0]["backtest_trades"] == "84" and data[1]["closed_trades"] == "0"
 
 

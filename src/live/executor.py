@@ -209,6 +209,7 @@ class DemoExecutor:
         self._backup_day = None
         self.gaps: dict = dict(count=0, long=0, longest_s=0.0, last=None, recent=[])        # every time a trade had no stop-loss on Binance
         self.last_write = 0.0                      # when the last order change was sent (wall clock)
+        self.atr_now: dict[str, float] = {}        # "sid:COIN" -> ATR of that strategy's newest completed candle (as used for its entries)
         self.signal_prices = None                  # production prices, ONLY to compare with the demo price before an entry
         self.entry_block = ""                      # why no new trade may be opened now (the start-up check); "" = no such reason
         self.frozen_sides: set = set()             # (symbol, side) pairs that hold something unexplained: nothing is sent or decided there
@@ -431,6 +432,7 @@ class DemoExecutor:
         leg = dict(key=key, sid=p["sid"], name=p["name"], coin=p["coin"], symbol=sym, dir=int(p["dir"]), ids=ids, state="PLANNED",
                    pside="LONG" if p["dir"] > 0 else "SHORT", close_side="SELL" if p["dir"] > 0 else "BUY", ref_price=float(p["entry_price"]),
                    sl_dist=abs(p["entry_price"] - p["sl"]) if p.get("sl") else None,
+                   tp_dist=abs(p["tp"] - p["entry_price"]) if p.get("tp") else None,     # the take-profit is a price the bot watches, not an order
                    entry_time=_iso(now), protect=dict(S="NONE"), exit_attempts=0, exit_orders=[], fails=0, next_try=None, book_pos=dict(p), manual=bool(p.get("manual")))
         if p.get("carry"):
             self.journal.add(self._rec(now, "entry", leg, {"newClientOrderId": ids["E"]}, "DEFERRED", reason="Funding Carry runs last"))
@@ -629,6 +631,8 @@ class DemoExecutor:
                    entry_slippage_usd=round(d * (avg - leg["ref_price"]) * float(qty), 4))
         if leg.get("sl_dist"):
             leg["sl_price"] = _fmt(r.price_round(avg - d * leg["sl_dist"]))
+        if leg.get("tp_dist"):
+            leg["tp_price"] = _fmt(r.price_round(avg + d * leg["tp_dist"]))                       # the same distance, from the real fill price
         self.journal.update(leg["ids"]["E"], status="FILLED", fill=dict(qty=_fmt(qty), avg_price=avg, price_source=src,
                                                                          fee=leg["entry_fee"]))
         self._save()
@@ -676,6 +680,8 @@ class DemoExecutor:
     def _apply_to_book(self, p, leg) -> None:
         p.update(entry_price=leg["entry_price"], qty=float(leg["qty"]), notional=round(float(leg["qty"]) * leg["entry_price"], 4),
                  sl=float(leg["sl_price"]), fill_time=leg["fill_time"])
+        if leg.get("tp_price"):
+            p.update(tp=float(leg["tp_price"]))
         leg["book_pos"] = dict(p)
         self._save()
 
@@ -687,6 +693,8 @@ class DemoExecutor:
                      notional=round(float(leg["qty"]) * leg["entry_price"], 4))
             if leg.get("sl_price"):
                 p.update(sl=float(leg["sl_price"]))
+            if leg.get("tp_price"):
+                p.update(tp=float(leg["tp_price"]))
             if leg.get("fill_time"):
                 p.update(fill_time=leg["fill_time"])
         return True
@@ -1428,6 +1436,72 @@ class DemoExecutor:
         self._save()                                                         # write-ahead: a restart knows what was being done
         return self._replace_cancel(leg, now)
 
+    # ------------------------------------------------------------------ the take-profit: a price the bot watches (no order on the exchange)
+    def levels(self, key: str, price) -> dict | None:
+        """The stop-loss and take-profit an open trade would get at `price`: the SAME fixed distances as at the entry (1.5 x and 3 x ATR of the
+        strategy's own candles), counted from this price. The ATR is the newest one; before the first candle after a restart it is the one
+        the trade was opened with. Only a calculation: whether a price is better for the trade is for the caller. None = cannot be worked out."""
+        leg, cfg = self.legs.get(key), self.book.cfg
+        try:
+            r, d, px = self.rules[leg["symbol"]], int(leg["dir"]), float(price)
+            a = self.atr_now.get(key)
+            source = "newest candle" if a else "entry"
+            a = float(a or float(leg["sl_dist"]) / cfg.sl_atr)
+            stop, target = float(r.price_round(px - d * cfg.sl_atr * a)), float(r.price_round(px + d * cfg.tp_atr * a))
+        except Exception:  # noqa: BLE001
+            return None
+        if not (math.isfinite(a) and a > 0 and stop > 0 and target > 0):
+            return None
+        return dict(atr=a, atr_from=source, stop=stop, target=target)
+
+    def set_target(self, key: str, trade_id: str, price, now) -> bool:
+        """Give ONE open trade a new take-profit price. Nothing is sent to Binance: the book closes the trade at the market when the current
+        price is at or beyond it (book._exit_reason). False = this trade is not open as that trade any more, or the price is no price."""
+        leg, p = self.legs.get(key), self.book.positions.get(key)
+        try:
+            new = float(self.rules[leg["symbol"]].price_round(float(price)))
+        except Exception:  # noqa: BLE001
+            return False
+        if (leg is None or p is None or leg["state"] != "OPEN" or leg["ids"]["E"] != trade_id or not self._is_book_position(key, trade_id)
+                or self._frozen(leg) or not (math.isfinite(new) and new > 0)):
+            return False
+        leg.setdefault("target_moves", []).append(dict(time=_iso(now), old=leg.get("tp_price"), new=_fmt(Decimal(str(new)))))
+        del leg["target_moves"][:-50]
+        leg["tp_price"], p["tp"] = _fmt(Decimal(str(new))), new
+        if leg.get("book_pos"):
+            leg["book_pos"]["tp"] = new
+        self.book.save()
+        self._save()
+        log.info("%s: take-profit set to %s", key, leg["tp_price"])
+        return True
+
+    def _give_targets(self) -> None:
+        """Trades that were opened before the take-profit rule existed get one now: the same multiple of their OWN first stop distance as a new
+        trade gets (take-profit ATR / stop-loss ATR). The first stop is the one the trade was opened with, also when it was moved since."""
+        k = self.book.cfg.tp_atr / self.book.cfg.sl_atr if self.book.cfg.sl_atr and self.book.cfg.tp_atr else 0.0
+        given = False
+        for key, p in self.book.positions.items():
+            leg = self.legs.get(key)
+            if p.get("tp") is not None or p.get("carry") or leg is None or leg.get("state") != "OPEN" or not leg.get("entry_price") or not k > 0:
+                continue
+            try:
+                first = float((leg.get("stop_moves") or [{}])[0].get("old") or leg.get("sl_price") or 0.0)
+                entry, d = float(leg["entry_price"]), int(leg["dir"])
+                dist = abs(entry - first)
+                if not (first > 0 and dist > 0):
+                    continue
+                tp = float(self.rules[leg["symbol"]].price_round(entry + d * k * dist))
+            except Exception:  # noqa: BLE001   (a trade it cannot work out for simply keeps running on its stop-loss)
+                log.exception("%s: no take-profit could be worked out", key)
+                continue
+            leg["tp_price"], p["tp"] = _fmt(Decimal(str(tp))), tp
+            if leg.get("book_pos"):
+                leg["book_pos"]["tp"] = tp
+            given = True
+            log.info("%s: take-profit %s given to a trade opened before the rule", key, leg["tp_price"])
+        if given:
+            self._save()
+
     def _replace_alert(self, leg, now, what: str) -> str:
         leg.setdefault("doubt_since", _iso(now))
         self._alarm(leg, f"CRITICAL {leg['key']}: stop-loss replacement stopped: {what}. Nothing is sent for it until this is clear. Check the exchange.")
@@ -1672,7 +1746,7 @@ class DemoExecutor:
         trade = dict(
             time=_iso(pd.Timestamp(exit_ms, unit="ms", tz="UTC")), key=leg["key"], trade_id=leg["ids"]["E"], sid=leg["sid"], strategy=leg["name"], coin=leg["coin"],
             symbol=leg["symbol"], pside=leg["pside"], dir=d, side="long" if d > 0 else "short", qty=leg["qty"], entry_time=leg["entry_time"],
-            entry_price=entry["px"], exit_price=r["exit_px"], sl=leg.get("sl_price"), signal_time=(leg.get("book_pos") or {}).get("signal_time"),
+            entry_price=entry["px"], exit_price=r["exit_px"], sl=leg.get("sl_price"), tp=leg.get("tp_price"), signal_time=(leg.get("book_pos") or {}).get("signal_time"),
             gross_pnl=r6(r["gross"]), entry_fee=r6(r["entry_fee"]), exit_fee=r6(r["exit_fee"]),
             fees=None if r["net"] is None else r6(r["entry_fee"] + r["exit_fee"]), funding=leg.get("funding") or 0.0,
             funding_events=leg.get("funding_events") or [], funding_final=False, net_pnl=r6(r["net"]),
@@ -1911,6 +1985,7 @@ class DemoExecutor:
             if leg["state"] in ("OPEN",) and key not in self.book.positions and leg.get("book_pos") and not leg.get("manual"):
                 self.book.positions[key] = dict(leg["book_pos"])
                 self._adopt(self.book.positions[key], leg)                   # real fill price, quantity, stop and time
+        self._give_targets()
         self.book.save()
         view = {k: dict(symbol=g["symbol"], pside=g["pside"], qty=_fmt(self._leg_qty(g)), ids=g["ids"], also=list((g.get("restoring") or {}).values()),
                         sl=g.get("sl_price"), moving=bool(g["state"] != "OPEN" or g.get("replacing") or (g.get("restoring") or {}).get("S")
@@ -1952,6 +2027,10 @@ class DemoExecutor:
             self._backup_day = day
             daily_backup(self.state_dir, self.folder, now)
         self.signal_prices = signal_prices
+        for s in sigs or ():
+            for coin, a in (getattr(s, "atr", None) or {}).items():
+                if a is not None and math.isfinite(a) and a > 0:
+                    self.atr_now[f"{s.sid}:{coin}"] = float(a)
         arm = load_arm(self.state_dir)
         self.book.capital = arm.capital_per_strategy if arm else 0.0     # not armed -> size 0 -> nothing can open
         self.retry_pending(now)

@@ -84,7 +84,7 @@ def test_the_picture_of_a_trigger_holds_the_position_the_tracking_and_the_reason
     assert g["id"] == f"{TID}:T1" and g["reasons"][0]["type"] == "milestone" and g["reasons"][0]["evidence"] == "observed"
     assert p["position"] == dict(trade=TID, strategy_coin="1:BTC", side="long", qty="0.003", entry_price=100.0, fill_time=FILL.isoformat(),
                                  hours_held=pytest.approx(40 / 3600, abs=1e-3), stop=97.0, stop_confirmed=True, stop_recorded=97.0,
-                                 stop_at_entry=97.0)
+                                 stop_at_entry=97.0, take_profit=None)
     o = p["observed"]
     assert o["price"] == 101.6 and o["profit"] == pytest.approx(0.016) and o["best_price"] == 101.6 and o["distance_to_stop"] == pytest.approx(4.6 / 101.6, abs=1e-6)
     assert o["pullback_from_best"] == 0 and "DEMO" in o["source"] and p["indicators"]["ready"] and len(p["recent_candles"]["rows"]) == 5
@@ -522,7 +522,7 @@ def test_trades_are_copied_out_of_the_executor_records_and_only_open_ones():
             "5:BTC": dict(leg, sl_price=None, ids=dict(E="E-5"))}
     before = repr(legs)
     out = tg.trades_from_legs(legs)
-    base = dict(key="1:BTC", coin="BTC", dir=-1, qty="0.003", entry_price=45010.0, fill_time=FILL.isoformat(),
+    base = dict(key="1:BTC", coin="BTC", dir=-1, qty="0.003", entry_price=45010.0, fill_time=FILL.isoformat(), tp=None,
                 qty_filled="0.004", entry_fee=None, funding=0.0, stop_id=None, entry_time=None)            # Phase 5 fields: what the records do not hold stays None
     assert out == [dict(base, id=TID, sl=45685.2, stop_confirmed=True), dict(base, id="E-5", sl=None, stop_confirmed=False)]
     full = tg.trades_from_legs({"1:BTC": dict(leg, ids=dict(E=TID, S="S" + TID[1:]), entry_fee=0.09, funding=-0.02)})[0]

@@ -268,6 +268,7 @@ def grade(strength, bt: dict | None) -> dict:
 def exit_text(reason: str, hold: float | None, closed_by: str = "", max_hold: float | None = 24.0) -> str:
     offline = "recovery" in (closed_by or "")
     t = {"sl": "Price reached the stop-loss.",
+         "tp": "Price reached the take-profit, so the bot took the profit.",
          "signal": "The strategy's signal switched off, so it closed.",
          "protection_failed": "The stop-loss could not be placed, so the bot closed at once instead of holding an unprotected trade.",
          "unexplained": "It was gone from Binance and none of our orders explains (all of) it, so only the proven part is counted.",

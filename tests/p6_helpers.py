@@ -150,13 +150,26 @@ class TimeServer:
         return dict(serverTime=int((time.time() + self.skew) * 1000))
 
 
-def world6(tmp_path, *answers, execute=True, hold=None, mode="real", second_trade=False, cooldown=0, **ai):
+def prices_stay(w):
+    """The trades open now get no take-profit (as a trade from before 31 Dec 2026), so a HOLD moves neither of their prices."""
+    w.ex._give_targets = lambda: None
+    for key, leg in w.ex.legs.items():
+        for box in (leg, leg["book_pos"], w.ex.book.positions[key]):
+            for k in ("tp", "tp_price", "tp_dist"):
+                box.pop(k, None)
+
+
+def world6(tmp_path, *answers, execute=True, hold=None, mode="real", second_trade=False, cooldown=0, prices_follow=False, **ai):
     """World (real executor + monitor on the fake exchange, one BTC long filled at 45010 with its stop at 44260) plus the Phase 6
-    parts wired exactly as scripts/run_live.py wires them. `hold` = HoldConfig or None."""
+    parts wired exactly as scripts/run_live.py wires them. `hold` = HoldConfig or None.
+    prices_follow: False = the trades have no take-profit, so a HOLD moves no price and the test sees only the rule it is about (extension,
+    shared positions, the checks before acting ...). True = as the bot runs: tests/test_s17_take_profit.py and tests/test_p6_wiring.py."""
     w = World(tmp_path)
     w.manager.cfg = ManageConfig(cooldown_minutes=cooldown)
     if second_trade:
         step(w.ex, T0, sig(sid=2, w=0.5))                                     # a second strategy's trade on the SAME Binance position
+    if not prices_follow:
+        prices_stay(w)
     w.cfg = AIConfig(mode=mode, execute=execute, **ai)
     w.said = Said(*answers)
     if mode == "mock":

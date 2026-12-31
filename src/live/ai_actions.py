@@ -1,8 +1,9 @@
 """Phase 6: act on a decision of the advisor, after checking everything again. The ONLY place a decision can reach the exchange.
 
 The advisor never touches Binance. advisor.py checks its answer and records it. Only when [ai] execute = true AND the advisor is the
-real one (settings.AIConfig.acts) does the id of an accepted UPDATE_STOP_LOSS / EXIT come here; a decision of the mock is never
-carried out. This file then decides, on its own evidence, whether anything is sent:
+real one (settings.AIConfig.acts) does the id of an accepted decision come here; a decision of the mock is never carried out.
+Claude gives a SIGNAL only (HOLD or EXIT). The prices are the bot's: the fixed 1.5 x ATR stop-loss and 3 x ATR take-profit.
+This file then decides, on its own evidence, whether anything is sent:
 
   not halted - execution armed - start-up check passed - the last comparison with Binance clean AND recent (stopwatch time) -
   this machine's clock close to Binance's - the decision's "actionable" mark still alive - the trade still open, the same quantity,
@@ -11,7 +12,10 @@ carried out. This file then decides, on its own evidence, whether anything is se
 
 If one check fails, NOTHING is sent and the reason is written down. The current stop stays where it is.
 
-To act it uses what already exists and nothing new:
+To act it uses what already exists:
+  HOLD             -> DemoExecutor.levels works out both prices from the price of this moment. The stop is moved with replace_stop, the
+                      take-profit (a price the bot watches, no order) with set_target; each only if it is BETTER for the trade than the one
+                      it has. The stop here only ever lowers the risk, so it need not clear breakeven
   UPDATE_STOP_LOSS -> DemoExecutor.replace_stop (cancel-first, with its own exchange checks and its own failure handling)
   EXIT             -> the execution book closes that ONE trade; the executor sells that trade's own quantity (close_leg)
 
@@ -34,6 +38,8 @@ from . import decisions as dc
 from .settings import AIConfig, redact
 from .tracking import Log
 from .triggers import confirmed_stop, trades_from_legs
+
+MIN_STOP_MOVE = 0.001        # after a HOLD: a stop move under 0.1% of the price is not worth cancelling and placing a stop order for
 
 log = logging.getLogger("live.manage")
 ACTION_FILE, ACTION_DAMAGED_FILE = "actions.jsonl", "actions.damaged.txt"
@@ -161,9 +167,13 @@ class Actor:
         start = dict(id=xid, kind="action_start", decision_id=did, trigger=rec["trigger"], attempt=rec["attempt"], trade=rec["trade"], key=rec.get("key"),
                      time=_iso(now), mode=rec.get("mode"), decision=rec["decision"], stop_from=confirmed_stop(t), stop_to=rec.get("stop_price"),
                      price=price, checks=facts["checks"])
+        if rec["decision"] == dc.HOLD:
+            start.update(stop_to=facts["stop_to"], target_from=t.get("tp"), target_to=facts["target_to"], atr=facts["atr"], atr_from=facts["atr_from"])
         if not self.log.append(start):
             return
-        if rec["decision"] == dc.UPDATE:
+        if rec["decision"] == dc.HOLD:
+            self._move_along(start, t, facts, now, price)
+        elif rec["decision"] == dc.UPDATE:
             res = self.ex.replace_stop(t["key"], rec["stop_price"], now, price)       # the existing cancel-first replacement and its fail-safes
             self._result(start, done=res == "replaced", result=res, code="" if res == "replaced" else "replace_" + res,
                          why="" if res == "replaced" else "the executor's stop replacement did not end with the new stop active; its own "
@@ -174,6 +184,22 @@ class Actor:
             state = "closed" if leg is None or leg.get("state") == "CLOSED" or leg["ids"]["E"] != t["id"] else "closing"
             self._result(start, done=bool(ok), result=state if ok else "not_done", code="" if ok else "no_book_position",
                          why="" if ok else "the execution book holds no position for this trade", checks=facts["checks"])
+
+    def _move_along(self, start: dict, t: dict, facts: dict, now, price) -> None:
+        """After a HOLD: the stop first, then the take-profit. If the stop could not be moved as planned, the take-profit stays too."""
+        stop, target = facts["stop_to"], facts["target_to"]
+        more = dict(target_from=t.get("tp"), target_to=None, atr=facts["atr"], atr_from=facts["atr_from"], checks=facts["checks"])
+        if stop is not None:
+            res = self.ex.replace_stop(t["key"], stop, now, price)
+            if res != "replaced":
+                self._result(start, done=False, result=res, code="replace_" + res, why="the executor's stop replacement did not end with the new stop "
+                             "active; its own failure handling applies (see the journal and the alerts)", **more)
+                return
+        if target is not None and self.ex.set_target(t["key"], t["id"], target, now):
+            more["target_to"] = target
+        moved = stop is not None or more["target_to"] is not None
+        self._result(start, done=True, result="moved" if moved else "kept",
+                     why="" if moved else "the prices 1.5 x and 3 x ATR from the current price are not better for the trade than the ones it has", **more)
 
     # ------------------------------------------------------------------ the checks. Each is made HERE, on this file's own evidence
     def _check(self, rec: dict, now: pd.Timestamp):
@@ -190,7 +216,7 @@ class Actor:
             return no("not_real", "only a decision of the real advisor is carried out; the mock's fixed test rules are records only")
         if self.ex is None:
             return no("no_executor", "demo execution is not running")
-        if rec.get("kind") != "decision" or rec.get("outcome") != "accepted" or rec.get("decision") not in (dc.UPDATE, dc.EXIT) or not rec.get("act"):
+        if rec.get("kind") != "decision" or rec.get("outcome") != "accepted" or rec.get("decision") not in dc.DECISIONS or not rec.get("act"):
             return no("not_actionable", "this is not an accepted decision that asks for a change")
         if rec.get("mode") != cfg.mode:
             return no("wrong_mode", f"the decision was made in {rec.get('mode')!r} mode; the bot runs in {cfg.mode!r} mode")
@@ -241,6 +267,15 @@ class Actor:
             p = self.ex.book.positions.get(t["key"])
             if p is None or not self.ex._is_book_position(t["key"], t["id"]):
                 return no("no_book_position", "the execution book holds no position for this trade")
+            return None, facts
+        if rec["decision"] == dc.HOLD:
+            lv = self.ex.levels(t["key"], price)
+            if lv is None:
+                return no("no_levels", "the new stop-loss and take-profit could not be worked out (no ATR)")
+            far = min(d * (price - lv["stop"]), d * (lv["target"] - price)) / price >= cfg.min_stop_gap       # tiny ATR: too close to the price
+            facts.update(atr=lv["atr"], atr_from=lv["atr_from"],
+                         stop_to=lv["stop"] if far and d * (lv["stop"] - float(stop)) >= MIN_STOP_MOVE * price else None,
+                         target_to=lv["target"] if far and t.get("tp") is not None and d * (lv["target"] - float(t["tp"])) > 0 else None)
             return None, facts
         new, tick = rec.get("stop_price"), self.decider.tick_of(t["coin"])
         if new is None or tick is None or not Decimal(str(tick)) > 0 or Decimal(str(new)) % Decimal(str(tick)) != 0:

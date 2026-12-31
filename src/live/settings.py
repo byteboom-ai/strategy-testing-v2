@@ -161,6 +161,7 @@ class ManageConfig:
     pullback_without_atr: float = 0.01       # the pullback that counts while the hourly indicators are not available
     adverse_atr: float = 1.0                 # sharp adverse move: one completed 1h candle against the trade by this many ATR
     stop_distance_left: float = 0.25         # ... or the distance to the stop shrinks to this share of what it was at entry
+    target_distance_left: float = 0.25       # near the take-profit: the distance to it shrinks to this share of what it was when it was set
     atr_spike: float = 1.8                   # unusual volatility: ATR(14) this many times its average ...
     atr_average_candles: int = 50            # ... over this many earlier candles
     momentum_needed: int = 2                 # how many of the 4 directional conditions must turn against the trade on one candle
@@ -195,7 +196,8 @@ class ManageConfig:
         return cls(enabled=flag("enabled"), milestones=tuple(float(x) for x in ms), cooldown_minutes=num("cooldown_minutes", 0, 1440),
                    pullback_atr=num("pullback_atr", 0.1, 20), pullback_min=num("pullback_min", 0.0001, 0.5),
                    pullback_without_atr=num("pullback_without_atr", 0.0001, 0.5), adverse_atr=num("adverse_atr", 0.1, 20),
-                   stop_distance_left=num("stop_distance_left", 0.01, 0.99), atr_spike=num("atr_spike", 1.01, 20),
+                   stop_distance_left=num("stop_distance_left", 0.01, 0.99), target_distance_left=num("target_distance_left", 0.01, 0.99),
+                   atr_spike=num("atr_spike", 1.01, 20),
                    atr_average_candles=num("atr_average_candles", 5, 500, whole=True), momentum_needed=num("momentum_needed", 1, 4, whole=True),
                    minute_candles=flag("minute_candles"), minute_timeout_seconds=num("minute_timeout_seconds", 0.5, 30),
                    recent_candles=num("recent_candles", 1, 200, whole=True))

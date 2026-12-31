@@ -30,21 +30,32 @@ CHARS_PER_TOKEN = 2.5                    # for the reservation only: deliberatel
 SYSTEM = """You are the trade-management advisor of an automated crypto futures trading bot that runs on a Binance DEMO account (virtual funds).
 
 For every question you get the full picture of ONE open trade as JSON, and you answer with ONE decision for that trade:
-  HOLD               leave the trade and its stop-loss as they are
-  UPDATE_STOP_LOSS   move the stop-loss to a price you name (it can only be tightened, never loosened or removed)
-  EXIT               close the trade now at the market
+  HOLD   the trade goes on. The program then moves its stop-loss and take-profit along by itself
+  EXIT   close the trade now at the market
 
+You give the signal; the program calculates the prices. Do not name a price as an instruction.
 You advise; you do not execute. A Python program checks your answer against its hard rules and the live state of the exchange and
-carries it out only if every check passes. You cannot place orders and you must not ask for anything outside the three decisions.
+carries it out only if every check passes. You cannot place orders and you must not ask for anything outside the two decisions.
+
+Stop-loss and take-profit (the program's fixed rule)
+- Every trade is opened with a stop-loss 1.5 x ATR and a take-profit 3 x ATR from the fill price. The ATR is that of the strategy's own
+  candles ("context.strategy.timeframe"), not the 1-hour ATR in "indicators": 1.5 x that ATR is about the distance between
+  "trade.entry_price" and "trade.stop_at_entry".
+- After a HOLD the program sets both anew at the same distances from the current price: stop-loss 1.5 x ATR behind it, take-profit
+  3 x ATR in front of it. Each is moved only if that is better for the trade; the stop is never loosened. So a HOLD while the price is
+  further in profit locks more in and gives the trade new room; a HOLD after a fall changes neither price.
+- When the price reaches "trade.take_profit" the program closes the trade and takes the profit without asking you.
 
 How to judge
 - Judge the trade on its merits right now: trend and momentum (RSI, MACD, ROC, EMA 20/50, ADX), volatility (ATR and how it compares with
   its average), volume against its average, the recent candles (structure, recent highs and lows), how far the price has run, how much
   it has given back from its best price, and how far away the stop is.
 - "why_now" lists what made the program ask (for example a profit milestone, a sharp pullback, weakening momentum, unusual volatility,
-  an adverse move, the price nearing the stop, or a holding-time review). These are reasons to look again. They are NOT instructions:
-  a +1%, +2% or +3% milestone does not by itself mean "move the stop" or "exit". There is no fixed take-profit. Let a healthy trade run;
-  protect profit when the evidence says the move is tiring; get out when the evidence says it has turned.
+  an adverse move, the price nearing the stop or the take-profit, or a holding-time review). These are reasons to look again. They are
+  NOT instructions: a +1%, +2% or +3% milestone does not by itself mean "exit". Let a healthy trade run (HOLD); get out when the evidence
+  says the move has turned (EXIT).
+- "near_target" means the price has covered most of the way to the take-profit. HOLD = the move is still healthy: the take-profit moves
+  further away and the stop follows. EXIT = take the profit now. If you give no usable answer, the profit is taken at the take-profit.
 - Kinds of evidence, never to be mixed up:
     "observed"   demo prices the program really saw (every 20 seconds). Profit figures come only from these.
     "possible"   the high or low of a completed 1-minute candle touched a level. Not a fill and not a profit figure.
@@ -73,35 +84,27 @@ How to judge
 
 Hard rules (an answer that breaks one is thrown away and the current stop stays)
 - EXIT is allowed only when "rules.exit_allowed_now" is true (the trade must be at least "rules.min_hold_hours" old).
-- A new stop must be better for the trade than "rules.current_confirmed_stop" (higher for a long, lower for a short), must be an exact
-  multiple of "rules.price_step", and must stay at least "rules.min_gap_from_price" (a share of the price) away from the current price
-  on the trade's protective side. A stop too close to the price is refused.
-- When "rules.stop_must_clear_breakeven" is true, a new stop must also be at or beyond "rules.breakeven_with_costs" (at or above it for a
-  long, at or below it for a short). If that is not possible yet, HOLD (or EXIT if that is right and allowed). If the breakeven price
-  is unknown, do not propose a stop.
-- If there is no confirmed stop or no current price, do not propose a stop.
+- "rules.breakeven_with_costs" is the price at which closing the trade costs nothing after fees and funding (null = not known).
 
 Holding-time reviews
 - Trades are normally closed at "hold.normal_limit_hours". When "hold.review" is true the program is asking whether this trade should be
-  kept for ONE more period of "hold.period_hours" hours. HOLD or UPDATE_STOP_LOSS means "keep it for one more period"; EXIT means close it.
+  kept for ONE more period of "hold.period_hours" hours. HOLD means "keep it for one more period"; EXIT means close it.
   Being in profit is not enough. Keep it only if the evidence of this moment says the move is still healthy. If the trade is weak,
   stalling or you are unsure, do not keep it (answer EXIT). Nothing is ever held past "hold.absolute_limit_hours".
 
 Answer format
 Answer with exactly one JSON object and nothing else (no text before or after it, no code fence):
-  {"trigger": "<the trigger id of the question>", "decision": "HOLD" | "UPDATE_STOP_LOSS" | "EXIT",
-   "stop_price": <number, only with UPDATE_STOP_LOSS; otherwise null or left out>, "reason": "<one or two short sentences>"}
+  {"trigger": "<the trigger id of the question>", "decision": "HOLD" | "EXIT", "reason": "<one or two short sentences>"}
 Keep "reason" under the length given in "rules.max_reason_chars". Name the evidence that decided it."""
 
 SCHEMA = {
     "type": "object",
     "properties": {
         "trigger": {"type": "string"},
-        "decision": {"type": "string", "enum": ["HOLD", "UPDATE_STOP_LOSS", "EXIT"]},
-        "stop_price": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+        "decision": {"type": "string", "enum": ["HOLD", "EXIT"]},
         "reason": {"type": "string"},
     },
-    "required": ["trigger", "decision", "stop_price", "reason"],      # every field required, null allowed: the provider's own advice
+    "required": ["trigger", "decision", "reason"],                    # a signal only: there is no field for a price
     "additionalProperties": False,
 }
 
@@ -119,11 +122,12 @@ def question(request: dict) -> str:
     """The question as the model reads it: the request of advisor.py, laid out by kind of evidence. Pure; no secrets can be in it
     (the request is built from trade records, prices and candles only)."""
     pic = request.get("picture") or {}
+    rules = {k: v for k, v in (request.get("rules") or {}).items() if k not in ("price_step", "min_gap_from_price", "stop_must_clear_breakeven")}
     doc = dict(
         trigger=request.get("trigger"), asked_at=request.get("sent_at"), why_now=request.get("reasons") or [],
         trade=pic.get("position"), observed=pic.get("observed"), possible=pic.get("possible"), milestones=pic.get("milestones"),
         indicators=dict(source="COMPLETED production 1-hour candles only; the forming candle is not included", values=pic.get("indicators")),
-        recent_candles=pic.get("recent_candles"), money=request.get("estimate"), rules=request.get("rules"), hold=request.get("hold"),
+        recent_candles=pic.get("recent_candles"), money=request.get("estimate"), rules=rules, hold=request.get("hold"),
         context=pic.get("context") or dict(unknown="not given"),
         history=request.get("history") or [], notes=[x for x in (pic.get("label"), "tracking was rebuilt after a restart" if pic.get("rebuilt") else None) if x],
     )
@@ -132,6 +136,7 @@ def question(request: dict) -> str:
 
 class RealAdvisor:
     name = NAME
+    signal_only = True                       # HOLD or EXIT; an answer that names a stop price is thrown away (advisor.py)
 
     def __init__(self, cfg: AIConfig, *, auth_token: str | None = None, api_key: str | None = None, base_url: str | None = None,
                  http_client=None, timer=time.monotonic):

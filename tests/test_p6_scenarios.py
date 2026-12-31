@@ -11,6 +11,7 @@ import pytest
 from src.live import triggers as tg
 from tests.p3_helpers import candles
 from tests.p6_helpers import HOLD_ON, actions, go, holds, records, stops, world6
+from tests.p6_helpers import prices_stay
 from tests.test_live_orders import ALGO, ORDER, RULES, T0, arm, sig, step
 from tests.test_p6_extension import GOOD, SAFE_STOP, TID, UP, healthy, is_open, kinds, to
 
@@ -31,6 +32,7 @@ def short_world(tmp_path, *answers, **kw):
     w = world6(tmp_path, *answers, hold=HOLD_ON, **kw)
     w.said.default = HOLD
     step(w.ex, T0, sig(sid=3, w=-0.5))
+    prices_stay(w)                                                    # these tests are about the extension: a HOLD moves no price here
     w.ex.legs[SHORT]["fill_time"] = T0.isoformat()
     w.fx.trigger("S-1-BTC-L-26122210-V2")
     go(w, price=44990.0)
@@ -220,6 +222,7 @@ def eth_world(tmp_path, *answers, **kw):
     w.market.coins = ["BTC", "ETH"]
     w.m.feed.data.candles["1h"]["ETH"] = candles([3000.0] * 100, T0.floor("1h"))
     step(w.ex, T0, sig(sid=5, coin="ETH", atr=30.0), price=3000.0, coin="ETH")
+    prices_stay(w)
     leg = w.ex.legs[E_KEY]
     leg["fill_time"] = T0.isoformat()
     assert (leg["entry_price"], leg["sl_price"], leg["qty"]) == (3010.0, "2965", "0.185")

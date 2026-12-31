@@ -3,7 +3,7 @@ records, it never trades, never changes a strategy and never writes to the trade
 
 Live numbers come from the real demo fills (net of real fees) when demo execution is on, otherwise from the paper book (estimated
 costs). The first manual test trades (strategy 0 / reason "test") are not strategy trades and are left out. The backtest numbers are the
-strict 4-24h-rule run in results/trades_XX_4_24h_rule.csv; that run still used the take-profit that Version 2 no longer has.
+strict 4-24h-rule run in results/trades_XX_4_24h_rule.csv (stop-loss 1.5 x ATR, take-profit 3 x ATR, as the live trades have).
 """
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ import pandas as pd
 
 RESULTS_DIR = Path(__file__).resolve().parents[2] / "results"
 MIN_TRADES = 10            # below this many closed trades a strategy's result is shown but NOT judged
-EXIT_KEYS = ("sl", "signal", "time")
-EXIT_LABEL = {"sl": "stop-loss", "signal": "signal", "time": "24h limit", "other": "other"}
+EXIT_KEYS = ("sl", "tp", "signal", "time")
+EXIT_LABEL = {"sl": "stop-loss", "tp": "take-profit", "signal": "signal", "time": "24h limit", "other": "other"}
 SKIPPED: dict = {}         # strategies that are in the set but switched off, with the reason. None today: News trading (5) was archived and left the set
 
 
@@ -150,7 +150,7 @@ def totals(rows: list[dict]) -> dict:
 # ------------------------------------------------------------------ export
 CSV_COLUMNS = ["strategy_id", "strategy", "closed_trades", "wins", "losses", "win_rate_pct", "gross_pnl_usd", "fees_usd", "funding_usd", "net_pnl_usd",
                "avg_net_per_trade_usd", "return_on_notional_pct", "avg_hold_hours", "best_trade_usd", "worst_trade_usd", "exits_stop_loss",
-               "exits_signal", "exits_24h_limit", "open_trades", "open_pnl_usd", "verdict", "backtest_trades",
+               "exits_take_profit", "exits_signal", "exits_24h_limit", "open_trades", "open_pnl_usd", "verdict", "backtest_trades",
                "backtest_win_rate_pct", "backtest_net_pnl_usd", "backtest_return_on_notional_pct", "backtest_avg_hold_hours"]
 
 
@@ -161,7 +161,7 @@ def to_csv(rows: list[dict]) -> str:
     for r in rows:
         b = r.get("backtest") or {}
         w.writerow([r["sid"], r["name"], r["trades"], r["wins"], r["losses"], r["win_rate"], r["gross"], r["fees"], r["funding"], r["net"], r["avg_net"],
-                    r["return_pct"], r["avg_hold"], r["best"], r["worst"], r["exits"]["sl"], r["exits"]["signal"],
+                    r["return_pct"], r["avg_hold"], r["best"], r["worst"], r["exits"]["sl"], r["exits"]["tp"], r["exits"]["signal"],
                     r["exits"]["time"], r["open"], r["open_pnl"], r["verdict"], b.get("trades"), b.get("win_rate"), b.get("net"),
                     b.get("return_pct"), b.get("avg_hold")])
     return buf.getvalue()
@@ -192,6 +192,6 @@ def to_text(rows: list[dict], source: str, generated: str) -> str:
     for sid, text in SKIPPED.items():
         out.append(f"{sid:>2}. {text}")
     out += ["", f"A strategy is only judged after {MIN_TRADES} closed trades. Before that the numbers are shown, not interpreted.",
-            "The backtest still used a take-profit, which Version 2 does not have. Live and backtest also differ in sizing and costs; compare win rate and the per-trade % of notional rather than dollars.",
+            "Live and backtest differ in sizing and costs; compare win rate and the per-trade % of notional rather than dollars.",
             "Manual test trades are excluded."]
     return "\n".join(out) + "\n"

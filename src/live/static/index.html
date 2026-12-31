@@ -110,7 +110,7 @@ const price = v => v == null ? "n/a" : v >= 100 ? nf(v, 2) : v.toLocaleString("e
 const cls = v => v == null || v === 0 ? "" : v > 0 ? "up" : "down";
 const when = iso => iso ? new Date(iso).toLocaleString("en-GB", {day:"2-digit", month:"short", hour:"2-digit", minute:"2-digit"}) : "n/a";
 const dur = hrs => { if (hrs == null) return "n/a"; const m = Math.max(0, Math.floor(hrs * 60)), d = Math.floor(m / 1440), x = Math.floor(m % 1440 / 60); return d ? d + "d " + x + "h" : x + "h " + String(m % 60).padStart(2, "0") + "m"; };
-const REASON = {time:"24h limit", sl:"Stop-loss", signal:"Signal off", protection_failed:"Protection failed", unexplained:"Not explained", manual:"Closed by a person"};
+const REASON = {time:"24h limit", sl:"Stop-loss", tp:"Take-profit", signal:"Signal off", protection_failed:"Protection failed", unexplained:"Not explained", manual:"Closed by a person"};
 const why = r => REASON[r] || r || "Unknown";
 const short = n => n.replace(" (cross-sectional momentum)", "");
 const side = s => h("span", "tag", s === "long" ? "Long" : "Short");
@@ -183,6 +183,7 @@ async function drawTrade(box, t) {
     if (pts.length < 2) { box.replaceChildren(h("div", "empty", "No candles in memory for this period.")); return; }
     const lines = [{y:t.entry_price, label:"Entry " + price(t.entry_price), color:"var(--mute)"}];
     if (t.sl) lines.push({y:t.sl, label:"SL " + price(t.sl), color:"#e5564e"});
+    if (t.tp) lines.push({y:t.tp, label:"TP " + price(t.tp), color:"#2fb672"});
     const marks = [{x:from, label:"Opened"}]; if (t.exit_time) marks.push({x:to, label:t.late ? "Found closed" : "Closed", row:1});
     box.replaceChildren(lineChart(pts, {width:box.clientWidth, height:240, lines, marks, fmt:price, label:t.coin + " price with entry and stop-loss"}), h("div", "small", t.coin + " closing prices (production market), " + tf + " candles" + (t.exit_time ? "" : ", last point is the price now where this trade is held")));
   } catch (e) { if (box.isConnected) box.replaceChildren(h("div", "empty", "Price chart not available right now.")); }
@@ -223,10 +224,11 @@ function storyPart(t) {
 }
 function rail(t) {
   if (t.sl == null || t.price == null || t.sl === t.entry_price) return null;
-  const up = t.side === "long", far = 2 * t.entry_price - t.sl, end = up ? Math.max(far, t.price) : Math.min(far, t.price);      // there is no target: the bar grows with the profit
+  const up = t.side === "long", far = t.tp != null ? t.tp : 2 * t.entry_price - t.sl, end = up ? Math.max(far, t.price) : Math.min(far, t.price);      // the bar ends at the take-profit
   const P = v => Math.min(100, Math.max(0, 100 * (v - t.sl) / (end - t.sl))), e = P(t.entry_price), n = P(t.price), win = (t.pnl || 0) >= 0;
   return h("div", {class:"rail", role:"img", "aria-label":"Price now compared with the entry and the stop-loss"}, h("i", {style:`left:${Math.min(e, n)}%;width:${Math.abs(n - e)}%;background:${win ? "#2fb672" : "#e5564e"}`}), h("u", {style:`left:${e}%`}), h("em", {style:`left:${n}%`}),
-    h("span", {class:"b", style:"left:0"}, "Stop " + price(t.sl)), h("span", {class:"t", style:`left:${e}%;transform:translateX(-50%)`}, "Entry " + price(t.entry_price)));
+    h("span", {class:"b", style:"left:0"}, "Stop " + price(t.sl)), h("span", {class:"t", style:`left:${e}%;transform:translateX(-50%)`}, "Entry " + price(t.entry_price)),
+    t.tp == null ? null : h("span", {class:"b", style:"right:0"}, "Take-profit " + price(t.tp)));
 }
 function detail(t, open) {
   const pnl = open ? t.pnl : t.net, p = open ? t.pnl_pct : t.net_pct, box = h("div", {class:"chart", style:"min-height:256px"});
@@ -241,7 +243,7 @@ function detail(t, open) {
     h("section", "part", h("h3", null, "Timing"), facts(open ? [["Opened", when(t.entry_time)], ["Open for", since(t.entry_time)], ["Signal exit allowed", when(t.min_exit)], ["Forced close at", t.max_exit ? when(t.max_exit) : "no time limit"], t.max_exit ? ["Time left", since(t.max_exit, true)] : null]
       : [["Opened", when(t.entry_time)], [t.late ? "Found closed" : "Closed", when(t.exit_time)], [t.late ? "Held, at most" : "Held", dur(t.held_hours)]])),
     h("section", "part", h("h3", null, "Size, risk and costs"), facts([["Quantity", String(t.qty) + " " + t.coin], ["Position value", money(t.notional)], ["Entry price", price(t.entry_price)], open ? ["Price now", price(t.price)] : ["Exit price", price(t.exit_price)],
-      ["Stop-loss", price(t.sl)], open ? ["Loss if stopped", t.risk == null ? "n/a" : money(-t.risk)] : ["Before fees", money(t.gross, true)], open ? ["Entry fee", money(t.fee)] : ["Fees", money(t.fees)], ["Funding", money(t.funding, true), cls(t.funding)], open ? null : ["Net result", money(t.net, true), cls(t.net)], ["Entry slippage", money(t.slippage)], open ? null : ["Exit slippage", money(t.exit_slippage)]]),
+      ["Stop-loss", price(t.sl)], ["Take-profit", t.tp == null ? "none" : price(t.tp)], open ? ["Loss if stopped", t.risk == null ? "n/a" : money(-t.risk)] : null, open ? ["Profit at take-profit", t.reward == null ? "n/a" : money(t.reward, true)] : ["Before fees", money(t.gross, true)], open ? ["Entry fee", money(t.fee)] : ["Fees", money(t.fees)], ["Funding", money(t.funding, true), cls(t.funding)], open ? null : ["Net result", money(t.net, true), cls(t.net)], ["Entry slippage", money(t.slippage)], open ? null : ["Exit slippage", money(t.exit_slippage)]]),
       open ? null : h("p", "small", "Net = before fees - fees + funding. Slippage is already inside the prices." + (!t.pnl_source || t.pnl_source === "fills" ? "" : " These figures are not complete: " + t.pnl_source + "."))),
     confPart(t),
     S.account.source !== "demo" ? h("section", "part", h("h3", null, "Order records"), h("p", "small", "None. This is a simulated trade: no order was sent to Binance.")) :
@@ -257,9 +259,9 @@ function openTab() {
   const T = S.desk.open; if (!T.some(t => t.id === sel.open)) sel.open = T.length ? T[0].id : null;
   const real = S.account.source === "demo", cur = T.find(t => t.id === sel.open);
   const list = card(real ? "REAL open positions" : "Simulated open positions", real ? "Orders on your Binance Demo account (virtual funds). Select one to see why it is open." : "No orders are being sent",
-    table([["Coin"], ["Strategy"], ["P&L", "num"], ["Entry / now", "num"], ["Open for", "num"], ["Closes in", "num"], ["Claude"]], T.map(t => h("tr", pick("open", t.id), cells([
+    table([["Coin"], ["Strategy"], ["P&L", "num"], ["Entry / now", "num"], ["Stop / target", "num"], ["Open for", "num"], ["Closes in", "num"], ["Claude"]], T.map(t => h("tr", pick("open", t.id), cells([
       [h("div", null, h("b", null, t.coin), h("span", "small", t.side === "long" ? "Long" : "Short")), ""], [h("div", null, short(t.strategy), h("span", "small", money(t.notional) + " position"))],
-      [h("div", null, h("b", cls(t.pnl), money(t.pnl, true)), h("span", "small", pct(t.pnl_pct))), "num"], [h("div", null, price(t.entry_price), h("span", "small", price(t.price))), "num"], [since(t.entry_time), "num"], [t.max_exit ? since(t.max_exit, true) : "no limit", "num"], ai(t)]))), "No open trades. The Strategies tab shows what each strategy is waiting for."));
+      [h("div", null, h("b", cls(t.pnl), money(t.pnl, true)), h("span", "small", pct(t.pnl_pct))), "num"], [h("div", null, price(t.entry_price), h("span", "small", price(t.price))), "num"], [h("div", null, price(t.sl), h("span", "small", t.tp == null ? "no target" : price(t.tp))), "num"], [since(t.entry_time), "num"], [t.max_exit ? since(t.max_exit, true) : "no limit", "num"], ai(t)]))), "No open trades. The Strategies tab shows what each strategy is waiting for."));
   const by = {}; T.forEach(t => { const x = by[t.coin] || (by[t.coin] = {n:0, v:0, p:0, r:0}); x.n++; x.v += t.notional || 0; x.p += t.pnl || 0; x.r += t.risk || 0; });
   const expo = T.length ? card("Money at work by coin", "Several strategies can hold the same coin, which adds up the risk",
     table([["Coin"], ["Trades", "num"], ["Position value", "num"], ["P&L", "num"], ["Loss if every stop is hit", "num"]], Object.entries(by).sort((a, b) => b[1].v - a[1].v).map(([c, x]) => h("tr", null, cells([h("b", null, c), [x.n, "num"], [money(x.v), "num"], [money(x.p, true), "num " + cls(x.p)], [money(-x.r), "num"]]))))) : null;
@@ -302,9 +304,9 @@ function logTab() {
       .concat(list.length > 1 ? [h("tr", null, cells([h("b", null, "All"), [sumOf("cn"), "num"], [money(sumOf("c"), true), "num " + cls(sumOf("c"))], [sumOf("on"), "num"], [money(sumOf("o"), true), "num " + cls(sumOf("o"))], [h("b", null, money(tot, true)), "num " + cls(tot)], [sumOf("asked"), "num"]]))] : []), "No trades yet."));
   const usd = v => "$" + Number(v || 0).toFixed(2), D = A.claude.days;
   const use = card("How much Claude was used", "Per day (UTC), from the bot's decision log. Claude is asked only when a trigger fires on an open trade.",
-    table([["Day"], ["Questions sent", "num"], ["Said hold", "num"], ["Said move stop", "num"], ["Said exit", "num"], ["Answer not used", "num"], ["No answer", "num"], ["Trigger, not asked", "num"], ["Carried out", "num"], ["Cost", "num"]],
+    table([["Day"], ["Questions sent", "num"], ["Said hold", "num"], ["Stop moved", "num"], ["Said exit", "num"], ["Answer not used", "num"], ["No answer", "num"], ["Trigger, not asked", "num"], ["Carried out", "num"], ["Cost", "num"]],
       D.map(d => h("tr", null, cells([[new Date(d.day + "T00:00:00Z").toLocaleDateString("en-GB", {day:"2-digit", month:"short", year:"numeric", timeZone:"UTC"}), "nw"], [d.asked, "num"], [d.hold, "num"], [d.moved, "num"], [d.exit, "num"], [d.unused, "num"], [d.failed, "num"], [d.skipped, "num"], [d.done, "num"], [usd(d.cost), "num"]]))), "Claude has not been asked anything yet."),
-    h("p", {class:"small", style:"margin:10px 0 0"}, "Carried out = a stop-loss really moved or a trade really closed on Claude's word. Trigger, not asked = held back by the daily question limit or the budget."));
+    h("p", {class:"small", style:"margin:10px 0 0"}, "Claude only says hold or exit; after a hold the bot moves the stop-loss (1.5 x ATR) and take-profit (3 x ATR) along with the price. Carried out = a price really moved or a trade really closed. Trigger, not asked = held back by the daily question limit or the budget."));
   const opt = (k, label, vals) => h("label", "small", label + " ", h("select", {onchange:e => { L[k] = e.target.value; draw(); }}, [["", "All"], ...vals].map(([v, t]) => h("option", {value:v, selected:L[k] === v ? "" : null}, t))));
   const uniq = f => [...new Set(A.rows.map(f).filter(Boolean))].sort().map(x => [x, x]);
   const R = A.rows.filter(r => (!L.kind || r.kind === L.kind) && (!L.strategy || r.strategy === L.strategy) && (!L.coin || r.coin === L.coin));
@@ -318,7 +320,7 @@ function strategiesTab() {
   const rows = S.results.rows, bt = b => !b || !b.trades ? "no trades" : b.trades + " trades, " + b.win_rate + "% won";
   const sum = card("Live results next to the backtest", S.results.source + ". Judged only after " + S.results.min_trades + " closed trades.",
     table([["Strategy"], ["Closed", "num"], ["Won", "num"], ["Net P&L", "num"], ["Fees", "num"], ["Funding", "num"], ["Avg per trade", "num"], ["Open", "num"], ["Backtest, 6 months"], ["Backtest per trade", "num"], ["Verdict"]], rows.map(x => h("tr", null, cells([h("b", null, x.name), [x.trades, "num"], [x.win_rate == null ? "n/a" : nf(x.win_rate, 0) + "%", "num"], [x.trades ? money(x.net, true) : "n/a", "num " + cls(x.net)], [x.trades ? money(x.fees) : "n/a", "num"], [x.trades ? money(x.funding, true) : "n/a", "num " + cls(x.funding)], [x.return_pct == null ? "n/a" : pct(x.return_pct), "num " + cls(x.return_pct)], [x.open ? x.open + " (" + money(x.open_pnl, true) + ")" : "0", "num"], bt(x.backtest), [x.backtest && x.backtest.return_pct != null ? pct(x.backtest.return_pct) : "n/a", "num " + (x.backtest ? cls(x.backtest.return_pct) : "")], x.verdict]))), "Waiting for data."),
-    h("p", {class:"small", style:"margin:10px 0 0"}, "Per-trade figures are net profit as a share of money traded. The backtest still used a take-profit, which Version 2 does not have. ", h("a", {href:"/api/results.csv"}, "Download CSV"), " or ", h("a", {href:"/api/results.txt"}, "report"), "."));
+    h("p", {class:"small", style:"margin:10px 0 0"}, "Per-trade figures are net profit as a share of money traded. ", h("a", {href:"/api/results.csv"}, "Download CSV"), " or ", h("a", {href:"/api/results.txt"}, "report"), "."));
   const each = S.desk.strategies.map(s => { const row = S.strategies.find(r => r.n === s.sid) || {}, on = s.readings.filter(r => r.on);
     return card(s.sid + ". " + s.name, s.timeframe + " candles", h("div", "strat", h("dl", null, [["Idea", s.idea], ["Method", s.how], ["Opens when", s.entry], ["Closes when", s.exit]].map(([k, v]) => [h("dt", null, k), h("dd", null, v)])),
       h("div", null, h("p", {style:"margin:0 0 8px"}, h("b", null, on.length ? "Signal on: " + on.map(r => r.coin + " " + r.side).join(", ") : "No signal right now")),

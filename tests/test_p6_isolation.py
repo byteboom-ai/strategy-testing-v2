@@ -37,8 +37,8 @@ def test_the_real_advisor_knows_nothing_of_binance_orders_files_or_the_bots_stat
 
 
 def test_the_request_to_the_advisor_has_no_tools_and_one_fixed_shape():
-    assert set(ca.SCHEMA["properties"]) == {"trigger", "decision", "stop_price", "reason"} and ca.SCHEMA["additionalProperties"] is False
-    assert ca.SCHEMA["properties"]["decision"]["enum"] == ["HOLD", "UPDATE_STOP_LOSS", "EXIT"] and sorted(ca.SCHEMA["required"]) == sorted(ca.SCHEMA["properties"])
+    assert set(ca.SCHEMA["properties"]) == {"trigger", "decision", "reason"} and ca.SCHEMA["additionalProperties"] is False
+    assert ca.SCHEMA["properties"]["decision"]["enum"] == ["HOLD", "EXIT"] and sorted(ca.SCHEMA["required"]) == sorted(ca.SCHEMA["properties"])
     tree = ast.parse(text_of("claude_advisor.py"))
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "create"]
     assert len(calls) == 1                                           # one place sends a question, and it sends exactly these arguments
@@ -73,7 +73,8 @@ def test_the_actor_and_the_hold_policy_send_nothing_themselves():
         for word in ("OrderClient", "httpx", "anthropic", "_signed(", "POST", "DELETE", ".place_", ".cancel_"):
             assert word not in t, (name, word)
     a = text_of("ai_actions.py")
-    assert a.count("self.ex.replace_stop(") == 1 and a.count("self.ex.book.close_by_decision(") == 1          # the two existing doors, once each
+    assert a.count("self.ex.set_target(") == 1 and a.count("self.ex.levels(") == 1                                   # the take-profit: no order
+    assert a.count("self.ex.replace_stop(") == 2 and a.count("self.ex.book.close_by_decision(") == 1          # the two existing doors, once each
     assert a.count(".public(") == 1 and 'TIME_PATH = "/fapi/v1/time"' in a          # its only read: Binance's clock
     e = text_of("extension.py")
     assert "replace_stop" not in e and "close_by_decision" not in e and "self.ex" not in e                      # it only answers "may it stay?"

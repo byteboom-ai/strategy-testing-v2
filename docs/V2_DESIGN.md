@@ -1049,3 +1049,41 @@ rule opened again within 24 hours after a stop-loss: 196, of which 60 won, toget
 **Decision.** Nothing is changed. It is one falling period; most of the gain comes from long-only strategies trading less while prices
 fell; and the one strategy with a clear profit is hurt by every wait. The question is open until it has been asked of a longer history
 with rising and falling markets. Tests: `tests/test_s16_stop_wait_study.py`.
+
+## 28. Stop-loss 1.5 x ATR and take-profit 3 x ATR; Claude gives the signal, the bot calculates (31 December 2026) - BUILT, always on
+
+**The owner's rule.** The distances are fixed: stop-loss 1.5 x ATR, take-profit 3 x ATR. Claude says whether the trade goes on; the bot
+works out the new prices. There is no switch for it. It replaces two earlier rules: "Version 2 has no take-profit", and (sections on the
+advisor above) that Claude names the new stop price itself.
+
+| When | What happens |
+|---|---|
+| A trade opens | Stop-loss 1.5 x ATR and take-profit 3 x ATR of the strategy's own candles, both counted from the real fill price |
+| A trigger fires | Claude is asked, with the full picture, and answers **HOLD** or **EXIT** |
+| HOLD | The bot counts both distances again from the current price, with the newest ATR. Each price moves only if that is better for the trade |
+| EXIT | The bot closes the trade (not before the 4-hour minimum, as before) |
+| Three quarters of the way to the take-profit are covered | New trigger `near_target`: Claude is asked before the take-profit is reached |
+| The take-profit is reached | The bot closes the trade at the market, without asking |
+
+**Details.**
+
+* The take-profit is a price the bot watches on the live demo price every cycle. It is not an order on Binance: the stop-loss stays the only
+  protective order. If the bot is not running, the stop still protects the trade, but no profit is taken until it is back.
+* Better means: the stop only tightens, the take-profit only moves further in the trade's favour. A HOLD after a fall changes nothing. A stop
+  move under 0.1% of the price is left out, because every move cancels and places an order.
+* A HOLD that moves the stop goes through every check a named stop went through (halt, clean comparison with Binance, clock, armed,
+  same quantity, same stop, fresh price) and the same cancel-first replacement. If the stop cannot be moved, the take-profit stays too.
+* The new stop need not clear breakeven: 1.5 x ATR behind a small profit is still under the entry, but closer than before.
+  `stop_must_clear_breakeven` only concerns the mock advisor, which still names stops for testing and is never carried out. An answer of
+  Claude that names a stop is thrown away (`names_a_price`); the answer format has no field for a price.
+* Because each HOLD moves the take-profit further away, a trade in a long move ends by the following stop, by EXIT, or at the last
+  take-profit when no HOLD came in time (for example when the daily question budget is used up).
+* The holding-time extension (off on the demo server, which has no time limit) still needs a stop past breakeven.
+* Trades opened before this rule get a take-profit at the next comparison with Binance: twice their own first stop distance.
+* One side of a pair (strategy 10) can reach its take-profit alone, as it could already be stopped out alone.
+
+**What the saved backtests say.** On the six months to 20 December 2026 the fixed take-profit did not help: all strategies together -999
+with it against -853 without it (no time limit), and -1,602 against -1,541 with the 24-hour close. Claude's HOLD, which moves the
+take-profit on, cannot be backtested. So whether this rule earns more is to be read from the demo results.
+
+Tests: `tests/test_s17_take_profit.py`.

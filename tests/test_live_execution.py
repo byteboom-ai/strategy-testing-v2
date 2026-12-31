@@ -199,8 +199,10 @@ def test_the_stop_loss_works_immediately_and_needs_no_further_order(tmp_path):
     assert [r["kind"] for r in recs(d)] == ["entry", "stop_loss"]                                  # the stop itself closed it: nothing to cancel or sell
     g = make(tmp_path / "gain")
     step(g, T0, sig({"BTC": 1.0}, {"BTC": 500.0}), 45000.0)
-    step(g, T0 + pd.Timedelta(minutes=2), sig({"BTC": 1.0}, {"BTC": 500.0}), 47000.0)            # Version 1 took its profit at 46,500
+    step(g, T0 + pd.Timedelta(minutes=2), sig({"BTC": 1.0}, {"BTC": 500.0}), 46400.0)            # the take-profit is 46,500: not there yet
     assert len(g.book.positions) == 1 and len(recs(g)) == 2
+    step(g, T0 + pd.Timedelta(minutes=3), sig({"BTC": 1.0}, {"BTC": 500.0}), 47000.0)
+    assert not g.book.positions and g.book.closed[-1]["reason"] == "tp" and not recs(g, "take_profit")   # closed at the market, no take-profit order
 
 
 def test_short_stop_direction(tmp_path):

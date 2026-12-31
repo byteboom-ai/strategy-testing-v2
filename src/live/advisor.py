@@ -55,7 +55,7 @@ MAX_ATTEMPTS = 2
 ACCEPTED, REJECTED, FAILED, SKIPPED = "accepted", "rejected", "failed", "skipped"
 TECHNICAL = ("timeout", "advisor_error")           # failures of the advisor itself: these count towards the pause
 NOT_BILLED = ("auth", "rate_limit", "bad_request")  # the provider refused the question before working on it: nothing was charged
-IMPORTANT = ("milestone", "near_stop", "sharp_pullback", "sharp_adverse_move", "hold_review")     # still asked about past the daily target
+IMPORTANT = ("milestone", "near_stop", "near_target", "sharp_pullback", "sharp_adverse_move", "hold_review")     # still asked about past the daily target
 
 
 def _iso(v) -> str:
@@ -292,9 +292,11 @@ class DecisionLayer:
         return self.cfg.stop_must_clear_breakeven and (self.cfg.execute or self.cfg.mode == "real")
 
     def _verify(self, ans) -> dict | None:
-        """Runs on the side worker: read the open stops from Binance DEMO if (and only if) the answer asks for a change. Never raises."""
+        """Runs on the side worker: read the open stops from Binance DEMO if (and only if) the answer leads to a change. A HOLD does when
+        Python acts: the bot then moves the stop-loss and the take-profit along. Never raises."""
         try:
-            if self.reader is None or dc.parse(ans.get("text")).get("decision") not in (dc.UPDATE, dc.EXIT):
+            wanted = (dc.HOLD, dc.UPDATE, dc.EXIT) if self.cfg.acts else (dc.UPDATE, dc.EXIT)
+            if self.reader is None or dc.parse(ans.get("text")).get("decision") not in wanted:
                 return None
             return self.reader.read()
         except Exception:  # noqa: BLE001   (an answer that cannot be read needs no stop read; it is rejected anyway)
@@ -366,6 +368,7 @@ class DecisionLayer:
             except Exception:  # noqa: BLE001   (the question goes out without the holding-time facts; an extension then cannot be granted)
                 hold = None
         rules = dict(min_hold_hours=self.min_hold_hours, exit_allowed_now=bool(hours_held >= self.min_hold_hours), current_confirmed_stop=stop,
+                     current_take_profit=trade.get("tp"),
                      price_step=None if tick is None else str(tick), min_gap_from_price=self.cfg.min_stop_gap,
                      stop_must_clear_breakeven=self._breakeven_rule(), breakeven_with_costs=be.get("price") if be.get("ok") else None,
                      breakeven_unknown_because=None if be.get("ok") else be.get("why"), max_reason_chars=self.cfg.max_reason_chars,
@@ -454,6 +457,8 @@ class DecisionLayer:
                      stop_at_request=fl.stop, stop_now=stop_now, price_now=price_now, hours_held=hours_held, tick=fl.tick,
                      min_hold_hours=self.min_hold_hours, max_age=self.cfg.max_answer_age_seconds, min_gap=self.cfg.min_stop_gap,
                      max_reason=self.cfg.max_reason_chars, elapsed=self.timer() - fl.t0)
+        if v["decision"] == dc.UPDATE and getattr(self.advisor, "signal_only", False):
+            v.update(accepted=False, code="names_a_price", why="Claude gives a signal only (HOLD or EXIT); the bot calculates the prices itself")
         if v["accepted"] and v["decision"] == dc.UPDATE and self._breakeven_rule():
             be = self.breakeven_of(subject, now)                # as it is NOW (funding may have been booked since the question)
             if not be.get("ok"):
@@ -477,6 +482,14 @@ class DecisionLayer:
                 out = self._settle(trigger, rec)
                 self.outbox.append(out["id"])
                 return out
+        elif v["accepted"] and self.cfg.acts and subject.get("tp") is not None:
+            # HOLD: the trade goes on, so the bot moves its stop-loss and take-profit along (ai_actions.py, with every check of a stop move)
+            rec.update(act=True, qty_at_request=fl.trade.get("qty"), would_do="the trade goes on; the bot sets the stop-loss 1.5 x ATR and the "
+                       "take-profit 3 x ATR from the price of that moment, each only if that is better for the trade (see actions.jsonl)")
+            rec.update(self._actionable(subject, fl.stop, box.get("read"), rec["id"]))
+            out = self._settle(trigger, rec)
+            self.outbox.append(out["id"])
+            return out
         return self._settle(trigger, rec)
 
     def _actionable(self, trade: dict, stop_at_request, read=None, rec_id: str | None = None) -> dict:

@@ -193,7 +193,12 @@ How it behaves
 * Candles are only re-downloaded when a new one has closed; signals only ever use closed candles. Prices refresh every 20 s.
 * Entries are as in the backtest. Exits: stop-loss 1.5 x ATR, active immediately (only prices after the entry fill count); a signal exit only after 4 h and only if a valid, completed
   candle says the signal is off; anything still open after 24 h is closed; after a stop or 24 h exit a new trade may open from the next hour.
-  **Version 2 has no take-profit.** The saved backtest still had one (3 x ATR), so the two are not exactly comparable.
+  **Take-profit 3 x ATR (since 31 Dec 2026)**, from the real fill like the stop. The bot watches it on the live price (it is not an order on
+  Binance) and closes the trade at the market when the price is there.
+* **Claude gives a signal, the bot calculates the prices (since 31 Dec 2026).** Claude answers HOLD or EXIT and names no price. After a HOLD
+  the bot sets the stop-loss to 1.5 x ATR and the take-profit to 3 x ATR from the current price, each only if that is better for the trade;
+  the stop is never loosened. Claude is also asked when the price has covered three quarters of the way to the take-profit; without an
+  answer the profit is taken there. See section 28 of `docs/V2_DESIGN.md`.
 * Missing, old, broken or failed market data is never read as "signal off" (`src/live/signals.py`). The Strategies tab then shows
   "Signal exits paused" with the reason. The stop-loss and the 24 h limit keep working.
 * One position per strategy and coin; one entry per strategy, coin, direction and hour (the key is stored, so repeated polls,

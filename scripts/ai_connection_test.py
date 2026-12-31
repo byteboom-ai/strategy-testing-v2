@@ -81,8 +81,8 @@ def judge(cfg, text: str, took: float) -> dict:
     v = dc.check(text, trigger=TRIGGER, direction=1, sent_at=now - took, now=now, trade_open=True, stop_at_request=STOP, stop_now=STOP, price_now=PRICE,
                  hours_held=HOURS, tick=Decimal(TICK), min_hold_hours=4.0, max_age=float(cfg.max_answer_age_seconds), min_gap=float(cfg.min_stop_gap),
                  max_reason=int(cfg.max_reason_chars), elapsed=took)
-    if v["accepted"] and v["stop_price"] is not None and cfg.stop_must_clear_breakeven and v["stop_price"] < BREAKEVEN:
-        v.update(accepted=False, code="below_breakeven", why=f"the stop {v['stop_price']:g} is better than the old one but below breakeven with costs ({BREAKEVEN:g})")
+    if v["decision"] == dc.UPDATE:                                     # as advisor.py does: Claude gives a signal, the bot calculates the prices
+        v.update(accepted=False, code="names_a_price", why="Claude gives a signal only (HOLD or EXIT); the bot calculates the prices itself")
     return v
 
 

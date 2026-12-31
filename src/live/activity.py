@@ -23,6 +23,7 @@ MAX_ROWS = 400
 WHY = {
     "sharp_pullback": "the price fell back sharply from its best",
     "near_stop": "the price came close to its stop-loss",
+    "near_target": "the price came close to its take-profit",
     "sharp_adverse_move": "a sharp 1-hour move went against it",
     "unusual_volatility": "the price started moving unusually fast",
     "momentum_weakening": "its momentum was weakening",
@@ -187,7 +188,9 @@ def _decision(rec: dict, trig: dict | None, act: dict | None) -> tuple[str, str,
                 f"not used: {_sentence(rec.get('why') or rec.get('code') or '')} Nothing was changed.", "warn")
     reason = f" Its reason: \"{' '.join(str(rec['model_reason']).split())}\"" if rec.get("model_reason") else ""
     if said == dc.HOLD:
-        return "Claude: hold", f"{asked} It said HOLD: keep the trade as it is.{reason}", ""
+        done, moved = _moved_along(rec, act)
+        keep = "keep the trade" if rec.get("act") else "keep the trade as it is"            # (before 31 Dec 2026 a HOLD changed no price)
+        return "Claude: hold, prices moved" if moved else "Claude: hold", f"{asked} It said HOLD: {keep}.{reason}{done}", "up" if moved else ""
     what = f"move the stop-loss to {_px(rec.get('stop_price'))}" if said == dc.UPDATE else "close the trade"
     title = "Claude: move stop" if said == dc.UPDATE else "Claude: exit"
     if act is None:
@@ -198,6 +201,23 @@ def _decision(rec: dict, trig: dict | None, act: dict | None) -> tuple[str, str,
                 else " Done: the trade was closed.")
         return title, f"{asked} It said: {what}.{reason}{done}", "up"
     return title, f"{asked} It said: {what}.{reason} NOT done: {_sentence(act.get('why') or act.get('code') or act.get('result') or 'no reason recorded')}", "warn"
+
+
+def _moved_along(rec: dict, act: dict | None) -> tuple[str, bool]:
+    """What the bot did with the stop-loss and take-profit after a HOLD -> (sentence, was a price moved). Records from before 31 Dec 2026 say
+    nothing: a HOLD changed no price then."""
+    if act is None:
+        return (" The stop-loss and take-profit were not updated yet." if rec.get("act") else ""), False
+    if not act.get("done"):
+        return f" The bot did not update the stop-loss and take-profit: {_sentence(act.get('why') or act.get('code') or 'no reason recorded')}", False
+    out = []
+    if act.get("stop_to") is not None:
+        out.append(f"stop-loss from {_px(act.get('stop_from'))} to {_px(act['stop_to'])}")
+    if act.get("target_to") is not None:
+        out.append(f"take-profit from {_px(act.get('target_from'))} to {_px(act['target_to'])}")
+    if not out:
+        return " The bot kept the stop-loss and take-profit: 1.5 x and 3 x ATR from the current price would not be better for the trade.", False
+    return f" The bot then moved the {_join(out)} (1.5 x and 3 x ATR from the price).", True
 
 
 def _cost(rec: dict) -> float:
@@ -222,8 +242,10 @@ def _count(box: dict, rec: dict, act: dict | None) -> None:
     elif outcome == "rejected":
         box["unused"] += 1
     elif outcome == "accepted":
-        box["hold" if said == dc.HOLD else "moved" if said == dc.UPDATE else "exit"] += 1
-    if act is not None and act.get("done"):
+        box["hold" if said == dc.HOLD else "exit" if said == dc.EXIT else "moved"] += 1
+        if said == dc.HOLD and act is not None and act.get("done") and act.get("stop_to") is not None:
+            box["moved"] += 1                    # the bot moved the stop after this HOLD
+    if act is not None and act.get("done") and act.get("result") != "kept":
         box["done"] += 1
     box["cost"] = round(box["cost"] + _cost(rec), 6)
 

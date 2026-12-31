@@ -439,7 +439,8 @@ def test_entry_then_protection_from_the_real_fill_price(tmp_path):
     ex, fx, g = open_trade(tmp_path)
     leg = ex.legs["1:BTC"]
     assert leg["state"] == "OPEN" and leg["entry_price"] == 45010.0 and leg["qty"] == "0.0123"          # slipped +10 on the buy
-    assert Decimal(leg["sl_price"]) == Decimal("44260.0") and "tp_price" not in leg   # fill - 1.5 x ATR(500); no take-profit
+    assert Decimal(leg["sl_price"]) == Decimal("44260.0") and Decimal(leg["tp_price"]) == Decimal("46510")   # fill - 1.5 x ATR(500); take-profit fill + 3 x ATR
+    assert ex.book.positions["1:BTC"]["tp"] == 46510.0 and leg["book_pos"]["tp"] == 46510.0
     assert leg["protect"] == dict(S="NEW")
     kinds = [(m, q.get("type")) for m, p, q in fx.requests if m == "POST"]
     assert kinds == [("POST", "MARKET"), ("POST", "STOP_MARKET")] and set(fx.algos) == {"S-1-BTC-L-26122210-V2"}
@@ -573,11 +574,15 @@ def test_failed_stop_loss_closes_the_position_at_once_and_halts(tmp_path):
     assert [w[2] for w in fx.writes()][-1] == "SELL"                                   # the exit market order
 
 
-def test_a_big_gain_closes_nothing_because_there_is_no_take_profit(tmp_path):
+def test_a_gain_below_the_take_profit_closes_nothing_and_the_take_profit_closes_at_the_market(tmp_path):
     ex, fx, g = open_trade(tmp_path)
     n = len(fx.writes())
-    step(ex, T0 + pd.Timedelta(minutes=5), sig(), price=60000.0)
+    step(ex, T0 + pd.Timedelta(minutes=5), sig(), price=46400.0)                       # the take-profit is 46,510: no order of any kind
     assert len(fx.writes()) == n and ex.legs["1:BTC"]["state"] == "OPEN" and fx.algos["S-1-BTC-L-26122210-V2"]["algoStatus"] == "NEW"
+    assert not [w for w in fx.writes() if "TAKE_PROFIT" in str(w)]                     # it is a price the bot watches, never an exchange order
+    step(ex, T0 + pd.Timedelta(minutes=6), sig(), price=46600.0)
+    assert [w[2] for w in fx.writes()[n:]] == ["STOP_MARKET", "SELL"] and fx.writes()[n][0] == "DELETE"     # the stop is removed, then sold
+    assert ex.trades[-1]["reason"] == "tp" and "1:BTC" not in ex.book.positions
 
 
 def test_a_stop_that_goes_missing_later_is_still_repaired_on_recovery(tmp_path):

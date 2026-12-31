@@ -66,6 +66,7 @@ def trades_from_legs(legs: dict) -> list[dict]:
             continue
         out.append(dict(id=g["ids"]["E"], key=g["key"], coin=g["coin"], dir=1 if g["dir"] > 0 else -1, qty=str(g.get("remaining") or g["qty"]),
                         entry_price=float(g["entry_price"]), fill_time=g["fill_time"], sl=float(g["sl_price"]) if g.get("sl_price") else None,
+                        tp=float(g["tp_price"]) if g.get("tp_price") else None,     # the take-profit the bot watches (no order on the exchange)
                         # Phase 5, for the breakeven price and the stop check. Copies; a figure the records do not hold stays None
                         qty_filled=str(g["qty"]), entry_fee=g.get("entry_fee"), funding=float(g.get("funding") or 0.0), stop_id=(g.get("ids") or {}).get("S"),
                         entry_time=g.get("entry_time"),                        # the moment the holding time is counted from (Phase 6)
@@ -270,6 +271,24 @@ class Manager:
             self._event(st, f"{st['id']}:PULLBACK:{st['swing']}", "sharp_pullback", "observed", now, best_price=st["best_observed"], price=px,
                         pullback=_r(back, 6), limit=_r(self._pullback_limit(ind), 6))
         self._near_stop(st, t, px, "observed", now)
+        self._near_target(st, t, px, now)
+
+    def _near_target(self, st: dict, t: dict, px: float, at) -> None:
+        """The price has covered most of the way to the take-profit: ask once per take-profit, BEFORE it is reached. HOLD = the
+        move is still healthy: the bot sets both prices anew from the price of that moment (executor.levels). EXIT = close now. Without an
+        answer the bot takes the profit at the take-profit.
+        Only prices the program really saw count: the take-profit itself is watched on the live price alone. The way is measured from where
+        the price was when this take-profit was first seen (for the one the trade was opened with: from the fill price)."""
+        tp = t.get("tp")
+        if tp is None:
+            return
+        ref = st.get("target_ref")
+        if ref is None or ref["target"] != tp:
+            ref = st["target_ref"] = dict(target=tp, price=st["entry_price"] if ref is None else px, at=_iso(at))
+        room, left = st["dir"] * (tp - ref["price"]), st["dir"] * (tp - px)
+        if room > 0 and left <= self.cfg.target_distance_left * room:
+            self._event(st, f"{st['id']}:NEARTP:{tp:g}", "near_target", "observed", at, take_profit=tp, price=px,
+                        distance_left=_r(left / st["entry_price"], 6), distance_when_set=_r(room / st["entry_price"], 6))
 
     def _near_stop(self, st: dict, t: dict, px: float, evidence: str, at, **more) -> None:
         """Measured against the stop that is CONFIRMED on Binance now, never against a stop the trade no longer has. Each new confirmed
@@ -519,12 +538,13 @@ class Manager:
         return dict(
             position=dict(trade=st["id"], strategy_coin=st["key"], side="long" if d > 0 else "short", qty=t.get("qty"), entry_price=entry,
                           fill_time=st["fill_time"], hours_held=_r((now - _ts(st["fill_time"])).total_seconds() / 3600, 3),
-                          stop=stop, stop_confirmed=stop is not None, stop_recorded=sl, stop_at_entry=st["sl0"]),
+                          stop=stop, stop_confirmed=stop is not None, stop_recorded=sl, stop_at_entry=st["sl0"], take_profit=t.get("tp")),
             observed=dict(source="Binance DEMO mark price, 20-second checks",
                           price=float(px) if seen else None, profit=_r(d * (px / entry - 1), 6) if seen else None,
                           best_price=best, best_price_at=st["best_observed_at"], max_profit=st["max_profit_observed"],
                           pullback_from_best=_r(d * (best - px) / best, 6) if seen and best else None,
                           distance_to_stop=_r(d * (px - stop) / px, 6) if seen and stop is not None else None,       # to the CONFIRMED stop only
+                          distance_to_take_profit=_r(d * (t["tp"] - px) / px, 6) if seen and t.get("tp") is not None else None,
                           watched_since=st["first_seen"] if st["rebuilt"] else st["fill_time"]),
             possible=dict(source="completed Binance DEMO 1-minute mark-price candles", note=CANDLE_NOTE,
                           extreme_price=st["candle_extreme"], extreme_candle=st["candle_extreme_at"], read_up_to=st["minute_done"],

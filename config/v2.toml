@@ -26,6 +26,7 @@ pullback_min = 0.005            # ... and by at least this share of the price
 pullback_without_atr = 0.01     # the pullback that counts while the hourly indicators are not available
 adverse_atr = 1.0               # sharp adverse move: one completed 1h candle against the trade by this many ATR
 stop_distance_left = 0.25       # ... or the distance to the stop shrinks to this share of what it was at entry
+target_distance_left = 0.25     # near the take-profit: the distance to it shrinks to this share of what it was when the take-profit was set
 atr_spike = 1.8                 # unusual volatility: ATR(14) this many times its average ...
 atr_average_candles = 50        # ... over this many earlier 1h candles
 momentum_needed = 2             # of 4 directional conditions (RSI, MACD, ROC, EMA) turning against the trade on one candle
@@ -33,8 +34,8 @@ minute_candles = true           # read demo 1-minute candles to catch moves betw
 minute_timeout_seconds = 5
 recent_candles = 24             # 1h candles included in the picture of a trigger
 
-# The advisor. It answers each trigger with HOLD, UPDATE_STOP_LOSS or EXIT; Python checks the answer and writes it to
-# state_v2/decisions.jsonl. The advisor never has Binance keys and never sends an order.
+# The advisor. Claude answers each trigger with a signal only: HOLD or EXIT. Python checks the answer and writes it to
+# state_v2/decisions.jsonl. After a HOLD the bot itself moves the stop-loss (1.5 x ATR) and take-profit (3 x ATR) along with the price. The advisor never has Binance keys and never sends an order.
 [ai]
 mode = "off"                    # (V2_AI_MODE in the environment wins over this line, and V2_AI_EXECUTE over `execute` below)
                                 # "off"  = no advisor: stops, signal exits and the 24-hour close work as always
@@ -67,7 +68,7 @@ history_decisions = 8           # how many earlier decisions about the trade go 
 reconcile_max_age_seconds = 90  # acting needs a clean comparison with Binance whose exchange reading is not older than this
 max_clock_offset_seconds = 2.0  # acting needs this machine's clock within this of Binance's clock ...
 clock_max_age_seconds = 120     # ... measured not longer ago than this
-stop_must_clear_breakeven = true    # a new stop that is better than the old but still on the losing side of breakeven WITH costs is refused
+stop_must_clear_breakeven = true    # (mock advisor only) a stop the ADVISOR names must be past breakeven with costs. Claude names no prices
 min_stop_gap = 0.002            # a proposed stop must stay this share of the price away from the current demo price.
                                 # A first value for testing, NOT a distance that is safe in every market.
 max_reason_chars = 300

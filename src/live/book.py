@@ -1,8 +1,10 @@
 """Paper positions and the trading rules. No exchange, no orders.
 
-Rules (entries, stop-loss and holding times as in the backtest; Version 2 has NO take-profit, the saved backtest still had one):
+Rules (entries, stop-loss, take-profit and holding times as in the backtest):
   * entry at the first opportunity after a signal candle has closed, at the current price;
   * the stop-loss (1.5 x ATR) is active from the moment of entry, and only prices from after the entry fill can trigger it;
+  * the take-profit (3 x ATR, the owner's rule of 31 Dec 2026) is a price the BOT watches: when the current price is at or beyond it the
+    trade is closed at the market. It is not an order on the exchange. A new one can be set from outside (executor.set_target);
   * a signal exit is only allowed once 4h have passed, and only when a NEWER valid completed signal candle really switched the signal off
     (missing, old or damaged data is never read as "signal off", see _signal_off);
   * whatever is still open after 24h is closed. (Phase 6, execution book only: a `hold_policy` may let a trade stay past that,
@@ -287,7 +289,7 @@ class Book:
         if not sg.carry:
             if a is None or not np.isfinite(a) or a <= 0:
                 return changed, None
-            sl_d = self.cfg.sl_atr * a
+            sl_d, tp_d = self.cfg.sl_atr * a, self.cfg.tp_atr * a
         gross = sum(abs(x) for x in sg.weights.values())
         scale = min(1.0, self.cfg.max_gross / gross) if gross > 0 else 1.0
         notional = self.capital * abs(w) * scale * self.cfg.leverage
@@ -295,7 +297,8 @@ class Book:
             return changed, None
         return changed, dict(key=key, sid=sg.sid, name=sg.name, coin=coin, dir=d, side="carry" if sg.carry else ("long" if d > 0 else "short"),
                              entry_time=_iso(now), entry_price=float(price), notional=round(notional, 4), signal_time=_iso(sg.signal_time),
-                             sl=None if sg.carry else float(price - d * sl_d), carry=sg.carry, entry_key=ek)
+                             sl=None if sg.carry else float(price - d * sl_d), tp=None if sg.carry or not tp_d > 0 else float(price + d * tp_d),
+                             carry=sg.carry, entry_key=ek)
 
     @staticmethod
     def _signal_off(pos, sg: Signal, coin: str) -> bool:
@@ -323,7 +326,8 @@ class Book:
         held = (now - et).total_seconds() / 3600
         dr = pos["dir"]
         if not pos.get("carry"):
-            # stop-loss first. Candles also cover the time the app was off, but only those that OPENED at or after the entry fill count: the high
+            # stop-loss first, then the take-profit (the live price only: the bot cannot sell at a price a candle saw while it was away).
+            # stop-loss: Candles also cover the time the app was off, but only those that OPENED at or after the entry fill count: the high
             # and low of the hour in which it filled may be older than the trade. The live price below (and, for a demo trade, the stop order
             # on the exchange) watches the rest of that hour. Demo trades carry Binance's own fill time, paper trades fill when they are entered.
             # A stop that was MOVED (pos["sl_since"]) is judged the same way: only candles that opened at or after the move can have reached
@@ -337,6 +341,8 @@ class Book:
                     return "sl", pos["sl"]
             if prices_ok and price is not None and (price - pos["sl"]) * dr <= 0:
                 return "sl", float(price)
+            if pos.get("tp") is not None and prices_ok and price is not None and (price - pos["tp"]) * dr >= 0:
+                return "tp", float(price)
         px = float(price) if (prices_ok and price is not None) else None
         if self.cfg.max_hold_hours is not None and held >= self.cfg.max_hold_hours - 1e-9:
             reason = self._time_exit(pos, now, px)

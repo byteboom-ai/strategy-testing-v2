@@ -83,9 +83,10 @@ def test_structured_output_can_be_switched_off_and_the_question_still_demands_js
 
 def test_the_instructions_say_what_the_task_requires():
     s = ca.SYSTEM
-    for must in ("NOT instructions", "no fixed take-profit", "COMPLETED 1-hour candles", "not a candle close", "exit_allowed_now", "breakeven_with_costs",
-                 "ONE more period", "Being in profit is not enough", "You advise; you do not execute", "price_step"):
+    for must in ("NOT instructions", "1.5 x ATR", "3 x ATR", "the program calculates the prices", "near_target", "COMPLETED 1-hour candles", "not a candle close", "exit_allowed_now", "breakeven_with_costs",
+                 "ONE more period", "Being in profit is not enough", "You advise; you do not execute"):
         assert must in s, must
+    assert "UPDATE_STOP_LOSS" not in s and "stop_price" not in s                          # HOLD or EXIT: a signal, never a price
     assert "always" not in s.lower().replace("always closed", "")                         # no "+1% always moves the stop" kind of rule
 
 
@@ -147,14 +148,14 @@ def test_no_answer_text_is_a_paid_failure_and_a_refusal_is_an_empty_answer():
 
 # ====================================================================== through the existing decision layer (same queue, same checks, same log)
 def test_a_real_answer_is_recorded_with_mode_real_its_model_tokens_cost_latency_and_status(tmp_path):
-    e = setup6(tmp_path, message(json.dumps(dict(trigger="E-1-BTC-L-26122210-V2:T1", decision="UPDATE_STOP_LOSS", stop_price=100.2, reason="lock in")),
+    e = setup6(tmp_path, message(json.dumps(dict(trigger="E-1-BTC-L-26122210-V2:T1", decision="HOLD", reason="trend intact")),
                                  tin=2000, tout=500))
     ask(e, T1, 101.2)
     (r,) = records(tmp_path)
-    assert r["mode"] == "real" and r["outcome"] == "accepted" and r["decision"] == "UPDATE_STOP_LOSS" and r["stop_price"] == 100.2
+    assert r["mode"] == "real" and r["outcome"] == "accepted" and r["decision"] == "HOLD" and r["stop_price"] is None
     assert (r["tokens_in"], r["tokens_out"], r["model"], r["status"]) == (2000, 500, "claude-opus-5-6", "ok") and r["latency"] >= 0
     assert r["cost"] == r["charged"] == pytest.approx(0.018) and e.layer.spent(r["time"][:10]) == pytest.approx(0.018)
-    assert r["executed"] is False and "recorded only" in r["would_do"] and e.layer.outbox == []           # execute is off: nothing is handed on
+    assert r["executed"] is False and "nothing" in r["would_do"] and e.layer.outbox == []                 # execute is off: nothing is handed on
     (a,) = records(tmp_path, kind="ask")
     sent = e.provider.seen[0]["body"]["messages"][0]["content"]                            # the question exactly as it went out
     worst = e.advisor.cost_of(int((len(ca.SYSTEM) + len(sent) + len(json.dumps(ca.SCHEMA))) / ca.CHARS_PER_TOKEN) + 200, e.cfg.max_output_tokens)
@@ -172,8 +173,9 @@ def test_the_question_carries_the_whole_picture_the_rules_the_money_and_the_hist
     q = json.loads(e.provider.seen[1]["body"]["messages"][0]["content"])
     assert q["trade"]["side"] == "long" and q["trade"]["entry_price"] == 100.0 and q["trade"]["qty"] == "0.003" and q["trade"]["stop"] == 97.0
     assert q["observed"]["price"] == 102.3 and q["observed"]["best_price"] == 102.3 and q["observed"]["distance_to_stop"] > 0
-    assert q["rules"]["current_confirmed_stop"] == 97.0 and q["rules"]["price_step"] == "0.1" and q["rules"]["exit_allowed_now"] is False
-    assert q["rules"]["stop_must_clear_breakeven"] is True and q["rules"]["breakeven_with_costs"] == 100.2
+    assert q["rules"]["current_confirmed_stop"] == 97.0 and q["rules"]["exit_allowed_now"] is False
+    assert q["rules"]["breakeven_with_costs"] == 100.2 and "current_take_profit" in q["rules"]
+    assert not {"price_step", "min_gap_from_price", "stop_must_clear_breakeven"} & set(q["rules"])         # rules about naming a price: it names none
     assert q["money"]["unrealized_pnl_usd"] == pytest.approx(0.0069) and q["money"]["net_pnl_estimate_usd"] < q["money"]["unrealized_pnl_usd"]
     assert q["money"]["ai_cost_usd"] > 0 and "kept apart" in q["money"]["note"]
     (h,) = q["history"]
@@ -185,9 +187,8 @@ def test_the_question_carries_the_whole_picture_the_rules_the_money_and_the_hist
     ("I would hold here.", "bad_json"), ('```json\n{"trigger":"T","decision":"HOLD","reason":"r"}\n```', "bad_json"),
     (dict(decision="HOLD", confidence=0.9), "bad_format"), (dict(decision="SELL"), "bad_decision"), (dict(decision="TAKE_PROFIT", stop_price=105.0), "bad_decision"),
     (dict(decision="UPDATE_STOP_LOSS", stop_price=None), "contradiction"), (dict(decision="HOLD", stop_price=99.0), "contradiction"),
-    (dict(decision="UPDATE_STOP_LOSS", stop_price=100.25), "off_grid"), (dict(decision="UPDATE_STOP_LOSS", stop_price=96.0), "stop_not_better"),
-    (dict(decision="UPDATE_STOP_LOSS", stop_price=101.1), "stop_too_close"), (dict(decision="EXIT"), "exit_too_early"),
-    (dict(decision="UPDATE_STOP_LOSS", stop_price=99.0), "below_breakeven"), (dict(trigger="another:T9", decision="HOLD"), "old_answer"),
+    (dict(decision="UPDATE_STOP_LOSS", stop_price=100.2), "names_a_price"), (dict(decision="UPDATE_STOP_LOSS", stop_price=96.0), "names_a_price"),
+    (dict(decision="HOLD", take_profit=105.0), "bad_format"), (dict(decision="EXIT"), "exit_too_early"), (dict(trigger="another:T9", decision="HOLD"), "old_answer"),
 ])
 def test_a_real_answer_is_untrusted_and_every_bad_one_is_rejected_with_the_stop_kept(tmp_path, answer, code):
     e = setup6(tmp_path, answer)
@@ -197,7 +198,8 @@ def test_a_real_answer_is_untrusted_and_every_bad_one_is_rejected_with_the_stop_
     assert st_["to_decide"] == [] and len(e.provider.seen) == 1                            # a rejected answer is never asked again
 
 
-def test_a_stop_better_than_the_old_one_but_below_breakeven_with_costs_is_refused_and_unknown_breakeven_too(tmp_path):
+def test_a_stop_better_than_the_old_one_but_below_breakeven_with_costs_is_refused_and_unknown_breakeven_too(tmp_path, monkeypatch):
+    monkeypatch.setattr(ca.RealAdvisor, "signal_only", False)                             # the check of a NAMED stop (the mock still names them)
     e = setup6(tmp_path / "a", dict(decision="UPDATE_STOP_LOSS", stop_price=100.1))        # 100.1 beats 97 but breakeven with costs is 100.2
     ask(e, T1, 101.2)
     (r,) = records(tmp_path / "a")

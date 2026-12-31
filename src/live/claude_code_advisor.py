@@ -82,6 +82,7 @@ def kind_of(data: dict) -> str:
 
 class ClaudeCodeAdvisor:
     name = NAME
+    signal_only = True                       # as RealAdvisor: HOLD or EXIT, never a price
 
     def __init__(self, cfg: AIConfig, *, token: str, program: str | None = None, run=subprocess.run, timer=time.monotonic, home: str | None = None):
         if cfg.mode != NAME:
