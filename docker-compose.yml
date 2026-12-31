@@ -11,6 +11,16 @@ services:
     restart: unless-stopped          # only ONE bot may run per Binance Demo account
     stop_grace_period: 30s
 
+  trade-monitor:                     # one Discord report per closed trade (trade_monitor/README.md). Reads the records, can change nothing
+    build: {context: ./trade_monitor}
+    environment:                     # typed into the git-ignored file .env next to this file, or exported in the shell
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+      TRADE_MONITOR_REPORT: ${TRADE_MONITOR_REPORT:-}
+    volumes: ["./state_v2:/app/state_v2:ro", "trade_monitor_data:/app/monitor_data"]
+    depends_on: [bot]
+    restart: unless-stopped
+    stop_grace_period: 45s
+
   web:                               # optional public part: docker compose --profile web up -d. Takes ports 80/443, so not on Version 1's VPS as it is
     profiles: [web]
     image: caddy:2-alpine
@@ -26,3 +36,4 @@ services:
 
 volumes:
   caddy_data:
+  trade_monitor_data:

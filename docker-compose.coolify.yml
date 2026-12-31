@@ -45,5 +45,22 @@ services:
     stop_grace_period: 30s
     # No "ports:" on purpose: add a domain for this service in Coolify with the port at the end, for example https://bot.example.com:8766
 
+  # Watches the trade records and sends one Discord report per trade, after that trade has closed (trade_monitor/README.md). A program of its own:
+  # it gets the records read-only, and the bot does not notice whether it runs. It needs no domain.
+  trade-monitor:
+    build: {context: ./trade_monitor}
+    environment:
+      # The Discord webhook (secret). Empty = everything is collected and the reports wait until it is set.
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+      # Empty = DEMO,LIVE. PAPER,DEMO,LIVE = the simulated trades are reported too.
+      TRADE_MONITOR_REPORT: ${TRADE_MONITOR_REPORT:-}
+    volumes:
+      - {type: volume, source: state_v2, target: /app/state_v2, read_only: true, volume: {nocopy: true}}
+      - trade_monitor_data:/app/monitor_data       # which reports were sent. Deleting this volume makes it forget the past, it does not send it again.
+    depends_on: [bot]
+    restart: unless-stopped
+    stop_grace_period: 45s                         # a report that is on its way may finish
+
 volumes:
   state_v2:
+  trade_monitor_data:
