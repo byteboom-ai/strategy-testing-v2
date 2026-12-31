@@ -225,7 +225,7 @@ def test_paper_trades_are_kept_but_not_reported_unless_asked_for(rig):
 
 
 # ====================================================================== closing, holding time, money
-@pytest.mark.parametrize("minutes, shown", [(0.5, "0m"), (59.99, "59m"), (155, "2h 35m"), (24 * 60 + 61, "1d 1h 1m")])
+@pytest.mark.parametrize("minutes, shown", [(0.5, "30s"), (59.99, "59m"), (155, "2h 35m"), (24 * 60 + 61, "1d 1h 1m")])
 def test_the_holding_time_is_from_fill_to_fill(rig, minutes, shown):
     r = rig()
     t = r.v2.open(minute=3)

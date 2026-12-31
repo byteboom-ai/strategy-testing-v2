@@ -84,7 +84,9 @@ def quantity(v) -> str:
 def duration(ms: int | None) -> str:
     if ms is None:
         return "not known"
-    m = max(ms, 0) // 60_000
+    if ms < 60_000:
+        return f"{max(ms, 0) // 1000}s"
+    m = ms // 60_000
     d, h, m = m // 1440, m // 60 % 24, m % 60
     return f"{d}d {h}h {m}m" if d else f"{h}h {m}m" if h else f"{m}m"
 

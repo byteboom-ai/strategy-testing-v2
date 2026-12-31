@@ -177,15 +177,15 @@ class OrderTrades:
         lost = self.store.ids(self.env, "open") - open_now
         if (lost or overflow) and (self._asked_database_ms is None or now_ms - self._asked_database_ms >= 600_000):
             self._asked_database_ms = now_ms
-            self._closed(self._from_database(), now_ms, overlay=False)
+            self._closed(self._from_database(), now_ms, from_database=True)
 
-    def _closed(self, trades: list[dict], now_ms: int, overlay: bool = True) -> None:
+    def _closed(self, trades: list[dict], now_ms: int, from_database: bool = False) -> None:
         for t in trades:
             tid = t.get("trade_id")
             exit_ms = t.get("exit_ms") or to_ms(t.get("time"))
             if not tid or exit_ms is None or self.store.report(self.env, tid) is not None:       # already reported: finished with
                 continue
-            if not overlay and self.store.records(self.env, tid).get("closed"):                   # the JSON file is newer than the database copy
+            if from_database and self.store.records(self.env, tid).get("closed"):                   # the JSON file is newer than the database copy
                 continue
             t = corrected(t, self.fixes.data)
             self.store.put(self.env, "closed", tid, tid, exit_ms, {k: v for k, v in t.items() if k not in ("assumed_cost", "pside")})

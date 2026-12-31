@@ -118,7 +118,7 @@ def _calls(recs: dict) -> list[dict]:
         out.append(dict(ms=to_ms(a.get("time")), answered_ms=to_ms(d.get("answered_at")) or to_ms(a.get("time")), attempt=n,
                         why=_reasons((triggers.get(trig) or {}).get("reasons") or d.get("trigger_reasons")), seen=triggers.get(trig) or {},
                         said=d.get("decision"), outcome=d.get("outcome"), code=d.get("code"), problem=one_line(d.get("why")), reason=one_line(d.get("model_reason")),
-                        own_price=num(d.get("stop_price")), wanted=bool(d.get("act")), start=start, result=res))
+                        own_price=num(d.get("stop_price")), start=start, result=res))
     return sorted(out, key=lambda c: c["ms"] or 0)
 
 
@@ -141,7 +141,7 @@ def _open_facts(env: str, t: dict, opened: dict, recs: dict) -> dict:
     tp0 = targets[0]["old"] if targets else before[0] if before else final_tp
     coin = str(t.get("coin") or opened.get("coin") or "")
     return dict(env=env, env_label=LABEL[env], symbol=t.get("symbol") or f"{coin}USDT", side="LONG" if d > 0 else "SHORT",
-                strategy=one_line(t.get("strategy") or t.get("name") or "not recorded"), dir=d, entry_price=entry, qty=qty, notional=notional, leverage=LEVERAGE,
+                strategy=one_line(t.get("strategy") or t.get("name") or "not recorded"), entry_price=entry, qty=qty, notional=notional, leverage=LEVERAGE,
                 opened_ms=entry_ms, initial_sl=sl0, initial_tp=tp0, final_sl=final_sl, final_tp=final_tp)
 
 
@@ -162,7 +162,7 @@ def tell(env: str, trade_id: str, recs: dict, notices=(), funding_missing: bool 
     code, by = str(t.get("reason") or ""), str(t.get("closed_by") or "")
     how = " + ".join(CLOSED_BY.get(x.strip(), x.strip()) for x in by.replace(" (found on recovery)", "").split("+") if x.strip() and x.strip() != "unknown")
     s.update(trade_id=trade_id, closed_ms=exit_ms, exit_price=num(t.get("exit_price")), held_ms=None if s["opened_ms"] is None else max(exit_ms - s["opened_ms"], 0),
-             reason_code=code, reason=REASON.get(code, f"Closed: {one_line(code) or 'reason not recorded'}"), closed_by=how, gross=gross, fees=fees,
+             reason=REASON.get(code, f"Closed: {one_line(code) or 'reason not recorded'}"), closed_by=how, gross=gross, fees=fees,
              funding=None if env == "PAPER" else funding, net=net, result=_result(net),
              pnl_percent=None if net is None or not s["notional"] else 100 * net / s["notional"],
              result_from="simulated trade, costs are estimated" if env == "PAPER" else RESULT_FROM.get(t.get("pnl_source"), str(t.get("pnl_source") or "not recorded")))
@@ -177,8 +177,7 @@ def tell(env: str, trade_id: str, recs: dict, notices=(), funding_missing: bool 
         notes.append(f"Corrected from the exchange: {one_line(t['correction_note'])}")
     s["notes"] = notes
     calls, lines = _calls(recs), []
-    s["ai"] = _ai_summary(calls, recs, env)
-    s["calls"] = calls
+    s["ai"] = _ai_summary(calls, recs)
 
     # ---------------------------------------------------------------- the timeline
     if s["opened_ms"] is not None:
@@ -190,7 +189,7 @@ def tell(env: str, trade_id: str, recs: dict, notices=(), funding_missing: bool 
         if ms is not None:
             lines.append(_Line(ms, 1, f"Profit reached +{str(m.get('milestone') or '').lstrip('M')}%", minor=True, file_only=bool(calls) and m.get("milestone") in carried))
     for c in calls:
-        lines += _call_lines(c, exit_ms)
+        lines += _call_lines(c)
     for d in recs.get("decision", []):
         if d.get("outcome") == "skipped" and d.get("mode") == "real" and d.get("code") != "merged" and to_ms(d.get("time")) is not None:
             lines.append(_Line(to_ms(d["time"]), 2, f"Claude not asked ({_reasons(d.get('trigger_reasons')) or 'a trigger'}): "
@@ -214,7 +213,7 @@ def tell(env: str, trade_id: str, recs: dict, notices=(), funding_missing: bool 
     return s
 
 
-def _call_lines(c: dict, exit_ms: int) -> list[_Line]:
+def _call_lines(c: dict) -> list[_Line]:
     head = f"Claude called{' again (second try)' if c['attempt'] > 1 else ''}" + (f" ({c['why']})" if c["why"] else "")
     seen = c["seen"]
     more = "" if seen.get("price") is None else f"The trade stood at {percent(100 * (num(seen.get('profit')) or 0))}, price {price(seen['price'])}."
@@ -274,7 +273,7 @@ def _cause(g: dict, calls: list[dict]) -> dict | None:
     return None
 
 
-def _ai_summary(calls: list[dict], recs: dict, env: str) -> dict:
+def _ai_summary(calls: list[dict], recs: dict) -> dict:
     """Counts. `done` ones are counted from what really happened, never from what was suggested."""
     count = lambda f: sum(1 for c in calls if f(c))                                                     # noqa: E731
     finished = [c for c in calls if c["outcome"] == "accepted" and c["result"] is not None]
