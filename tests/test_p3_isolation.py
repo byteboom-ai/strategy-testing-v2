@@ -107,7 +107,7 @@ def test_a_run_full_of_triggers_sends_no_order_and_changes_no_executor_file(tmp_
         w.manager.step(w.now, tg.trades_from_legs(w.ex.legs), VenuePrices(DEMO, {"BTC": price}), True, None)
         w.now += 20 * SEC
     kinds = {r["type"] for g in records(tmp_path, "trigger") for r in g["reasons"]}
-    assert kinds == {"milestone", "sharp_pullback", "near_stop"} and len(records(tmp_path, "milestone")) == 3
+    assert kinds == {"milestone", "sharp_pullback", "near_target", "near_stop"} and len(records(tmp_path, "milestone")) == 3
     assert w.writes() == sent and w.files() == files and repr(w.ex.legs) == legs
     assert w.ex.legs["1:BTC"]["state"] == "OPEN" and not w.guard.halted()
 
