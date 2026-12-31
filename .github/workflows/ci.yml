@@ -7,9 +7,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build --target test .
-      - run: docker build --target app .
       - run: docker build trade_monitor
+      - name: Tests                    # a failed test is named on the run's page (up to 10 lines), so nobody has to search the log
+        shell: bash
+        run: |
+          docker build --target test . 2>&1 | tee build.log || {
+            { grep -oE "(FAILED|ERROR) [^ ]+\.py.*" build.log | sort -u | head -5; grep -oE " E  +.+" build.log | head -5; } | sed 's/^/::error::/'
+            exit 1
+          }
+      - run: docker build --target app .
 
   deploy:                      # only for main, and only after you set the repository variable V2_DEPLOY_ENABLED=true
     needs: test
