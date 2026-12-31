@@ -21,7 +21,7 @@ class World:
         monkeypatch.setattr(time, "time", lambda: self.t)
         self.acct = dm.DemoAccount(settings(), transport=httpx.MockTransport(self.handler), read_exchange=read_exchange)
         self.guard = sf.SafetyGuard(tmp_path, clock=lambda: sf.pd.Timestamp(self.t, unit="s", tz="UTC"))
-        self.m = Monitor(settings(state_dir=tmp_path / "paper"), feed=_NoFeed(), demo=self.acct, safety=self.guard)
+        self.m = Monitor(settings(state_dir=tmp_path / "state"), feed=_NoFeed(), demo=self.acct, safety=self.guard)
 
     def handler(self, req):
         assert req.method == "GET"

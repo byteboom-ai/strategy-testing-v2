@@ -40,8 +40,7 @@ def _tables(s: dict) -> list[tuple[str, list[tuple[str, str]]]]:
            ("Stop-loss and take-profit", [("Initial SL", _level(s["initial_sl"])), ("Final SL", _level(s["final_sl"])),
                                           ("Initial TP", _level(s["initial_tp"])), ("Final TP", _level(s["final_tp"]))]),
            ("Result", [("Gross PnL", money(s["gross"], True)), ("Trading fees", money(None if s["fees"] is None else -s["fees"], True)),
-                       *([("Funding", money(s["funding"], True))] if s["env"] != "PAPER" else []),
-                       ("Net realized PnL", money(s["net"], True)), ("Net PnL %", percent(s["pnl_percent"]))])]
+                       ("Funding", money(s["funding"], True)), ("Net realized PnL", money(s["net"], True)), ("Net PnL %", percent(s["pnl_percent"]))])]
     a = s["ai"]
     rows = [("Total Claude calls", str(a["calls"]))]
     if a["calls"]:
@@ -120,7 +119,7 @@ def build(s: dict) -> tuple[dict, str | None]:
     footer = f"Trade ID {cut(s['trade_id'], 80)} · Figures: {s['result_from']}"
     fields = [dict(name=name, value=_table(rows), inline=False) for name, rows in _tables(s)]
     if not s["ai"]["calls"]:
-        fields[-1]["value"] += "Claude is not used for paper trades." if s["env"] == "PAPER" else "Claude was never called for this trade."
+        fields[-1]["value"] += "Claude was never called for this trade."
     last = [dict(name="Net realized PnL", value=f"**{money(s['net'], True)}** ({percent(s['pnl_percent'])})", inline=False)]
     if s["notes"]:
         last.insert(0, dict(name="Notes", value=plain(cut(" ".join(s["notes"]), 500)), inline=False))

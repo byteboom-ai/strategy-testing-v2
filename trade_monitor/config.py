@@ -3,7 +3,7 @@
   DISCORD_WEBHOOK_URL            the secret. Never in code, never in a log. Without it everything is collected and the reports wait
   TRADE_MONITOR_STATE_DIR        Version 2's state folder (default: V2_STATE_DIR, else state_v2). Only read
   TRADE_MONITOR_DATA_DIR         this monitor's own folder (default: trade_monitor/data)
-  TRADE_MONITOR_REPORT           whose trades are reported: PAPER, DEMO, LIVE, separated by commas (default: DEMO,LIVE)
+  TRADE_MONITOR_REPORT           whose trades are reported: DEMO, LIVE, separated by a comma (default: DEMO,LIVE)
   TRADE_MONITOR_POLL_SECONDS     how often the records are looked at (default 10)
 """
 from __future__ import annotations
@@ -15,8 +15,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-ENVIRONMENTS = ("PAPER", "DEMO", "LIVE")
-LABEL = {"PAPER": "PAPER", "DEMO": "BINANCE DEMO", "LIVE": "LIVE"}
+ENVIRONMENTS = ("DEMO", "LIVE")
+LABEL = {"DEMO": "BINANCE DEMO", "LIVE": "LIVE"}
 NAMES = ("DISCORD_WEBHOOK_URL", "TRADE_MONITOR_STATE_DIR", "TRADE_MONITOR_DATA_DIR", "TRADE_MONITOR_REPORT", "TRADE_MONITOR_POLL_SECONDS", "V2_STATE_DIR")
 _WEBHOOK = re.compile(r"https://((?:ptb\.|canary\.)?discord(?:app)?\.com)(/api(?:/v\d{1,2})?/webhooks/\d{5,25}/[A-Za-z0-9_-]{20,200})/?")
 

@@ -31,8 +31,7 @@ SHORTS_NAME = "V2_SHORTS"                                  # optional: "true", "
 SHORTABLE = (1, 2, 6, 7, 8)                                # the strategies that have a short side (src/strategies/variants.py)
 TIME_LIMIT_NAME = "V2_TIME_LIMIT"                          # optional: exactly "true" or "false"; wins over [hold] time_limit_enabled.
 #                                                            false = DEMO trades are not closed at 24 hours at all: the stop-loss, the
-#                                                            strategy's exit signal or a checked EXIT ends them. The paper record keeps
-#                                                            the 24-hour close, so the two can be compared.
+#                                                            strategy's exit signal or a checked EXIT ends them.
 SECRET_NAMES = ("V2_BINANCE_DEMO_API_KEY", "V2_BINANCE_DEMO_API_SECRET", AI_TOKEN_NAME, AI_KEY_NAME, DASH_PASSWORD_NAME, CC_TOKEN_NAME)
 DEFAULT_PORT, V1_PORT = 8766, 8765
 DEFAULT_STATE_DIR = "state_v2"
@@ -144,10 +143,6 @@ def setup_logging(level: int = logging.INFO) -> None:
     root.setLevel(level)
     for n in ("httpx", "httpcore", "httpx2", "anthropic"):          # their INFO lines contain full request URLs
         logging.getLogger(n).setLevel(logging.WARNING)
-
-
-def _bool(v: str | None, default: bool) -> bool:
-    return default if v is None or v == "" else v.strip().lower() in ("1", "true", "yes", "on")
 
 
 @dataclass(frozen=True)
@@ -391,8 +386,6 @@ class LiveSettings:
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
     poll_seconds: float = 20.0
-    reference_capital: float = 1000.0
-    enter_existing_signals: bool = True
     execution_mode: str = "off"         # "off" (default) | "dryrun" (journals only) | "demo" (sends orders to the Binance DEMO account, only when also armed)
     dryrun_assumed_equity: float = 5000.0
     loss_limit: float = 0.02            # daily auto-halt: fraction of futures equity
@@ -471,8 +464,6 @@ class LiveSettings:
             host=e("HOST", dash.get("host", "127.0.0.1")),
             port=check_port(int(e("PORT", dash.get("port", DEFAULT_PORT)))),
             poll_seconds=float(e("POLL_SECONDS", bot.get("poll_seconds", 20))),
-            reference_capital=float(e("REFERENCE_CAPITAL", bot.get("reference_capital", 1000))),
-            enter_existing_signals=_bool(e("ENTER_EXISTING_SIGNALS"), bot.get("enter_existing_signals", True)),
             execution_mode=execution if execution in ("off", "dryrun", "demo") else "off",
             dryrun_assumed_equity=float(e("DRYRUN_ASSUMED_EQUITY", bot.get("dryrun_assumed_equity", 5000))),
             loss_limit=float(e("DAILY_LOSS_LIMIT", bot.get("daily_loss_limit", 0.02))),

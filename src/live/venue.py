@@ -1,7 +1,7 @@
 """Prices of the place where V2's trades really happen: the Binance DEMO exchange.
 
 Two price sources exist and must never be mixed in a trade calculation:
-  * production market data (feed.py): strategy signals, ATR, the paper book, charts;
+  * production market data (feed.py): strategy signals, ATR, charts;
   * demo prices (this file): sizing, stop checks and profit of demo trades.
 Both are labelled, and the executor refuses prices labelled "production". Stops trigger on the demo MARK price, so mark prices
 and mark-price candles are used here. Public demo-host requests only; nothing here can send an order.

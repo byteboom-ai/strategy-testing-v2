@@ -239,17 +239,17 @@ def test_only_fresh_signals_open_trades_when_existing_signals_are_disabled(tmp_p
     assert len(recs(d, "entry")) == 1
 
 
-# ------------------------------------------------------------------ separation from paper, no network, no sending
-def test_paper_and_demo_records_are_separate_and_paper_is_unaffected(tmp_path):
+# ------------------------------------------------------------------ separate records, no network, no sending
+def test_the_records_of_two_books_are_separate_and_do_not_affect_each_other(tmp_path):
     cfg = ExecConfig()
-    paper = Book(cfg, tmp_path / "live_state.json", 1000.0)
+    other = Book(cfg, tmp_path / "other_book.json", 1000.0)
     d = make(tmp_path / "demo")
     s = sig({"BTC": 1.0}, {"BTC": 500.0})
-    paper.step(T0, [s], {"BTC": 45000.0}, {}, True)
+    other.step(T0, [s], {"BTC": 45000.0}, {}, True)
     d.step(T0, [s], {"BTC": 45000.0}, {}, True)
-    assert paper.positions["1:BTC"]["notional"] == 1000.0 and d.book.positions["1:BTC"]["notional"] == pytest.approx(555.56, abs=0.01)
-    assert (tmp_path / "live_state.json").exists() and not (tmp_path / "live_state.json").read_text().count("client_id")
-    assert d.book.path.parent == d.journal.path.parent and d.book.path != paper.path
+    assert other.positions["1:BTC"]["notional"] == 1000.0 and d.book.positions["1:BTC"]["notional"] == pytest.approx(555.56, abs=0.01)
+    assert (tmp_path / "other_book.json").exists() and not (tmp_path / "other_book.json").read_text().count("client_id")
+    assert d.book.path.parent == d.journal.path.parent and d.book.path != other.path
     assert "dry-run" in d.journal.path.read_text() and json.loads(d.journal.path.read_text())["sent_to_exchange"] == 0
 
 
@@ -285,7 +285,7 @@ def test_dashboard_snapshot_reports_dry_run_status(tmp_path):
     from src.live.monitor import Monitor
     d = make(tmp_path)
     step(d, T0, sig({"BTC": 1.0}, {"BTC": 500.0}), 45000.0)
-    s = settings(state_dir=tmp_path / "paper")
+    s = settings(state_dir=tmp_path / "state")
     snap = Monitor(s, feed=_NoFeed(), dryrun=d).build_snapshot()
     assert snap["execution"]["mode"] == "dryrun" and snap["execution"]["sent"] == 0 and snap["execution"]["journaled"] == 2
     assert Monitor(s, feed=_NoFeed()).build_snapshot()["execution"] == {"mode": "off"}

@@ -1,7 +1,7 @@
 """Demo execution, DRY-RUN stage: builds the exact orders that WOULD be sent to Binance Demo futures and journals them.
 
 NOTHING is sent. This module has no HTTP client and no network code; it only receives numbers (symbol rules, balances, mark
-prices) from callers. A separate Book instance (its own state file) makes the decisions, so paper positions and demo
+prices) from callers. A separate Book instance (its own state file) makes the decisions, so dry-run positions and demo
 execution records never mix. Decisions (entries, stop-loss, 4-24h rules, duplicate protection by entry key) are the Book's, unchanged.
 
 Order shapes follow Binance USD-M futures in HEDGE mode: market entry with positionSide LONG/SHORT; the protective stop-loss as a
@@ -247,7 +247,7 @@ class DryRunBroker:
 
 
 class DryRunExecutor:
-    """A second Book (own state file) with the dry-run broker attached. Fed the same signals/prices as the paper book."""
+    """A second Book (own state file) with the dry-run broker attached. Fed the live signals and prices."""
 
     def __init__(self, folder: Path, cfg, rules, available_margin, assumed_equity: float, n_strategies: int = 9,
                  enter_existing: bool = False, marks=None, name: str = "demo_dryrun"):

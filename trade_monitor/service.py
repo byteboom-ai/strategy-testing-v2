@@ -60,7 +60,7 @@ def make(store: Store, env: str, trade_id: str, funding_until: int | None = None
     key, end = str(t.get("key") or ""), story.exit_time(t)
     start = story.to_ms(t.get("entry_ms")) or story.to_ms(t.get("entry_time")) or end
     notices = [n for n in store.notices(env, start, end) if key and str(n.get("text")).startswith(key + ":")]
-    s = story.tell(env, trade_id, recs, notices, story.funding_open(env, t, funding_until))
+    s = story.tell(env, trade_id, recs, notices, story.funding_open(t, funding_until))
     return *report.build(s), s
 
 
@@ -107,7 +107,7 @@ class Service:
                 continue
             until = self.collector.source(env).funding_known_until()
             try:
-                if story.still_missing(env, self.store.records(env, tid), t["closed_seen_ms"], until, now):
+                if story.still_missing(self.store.records(env, tid), t["closed_seen_ms"], until, now):
                     continue
                 message, file, _ = make(self.store, env, tid, until)
             except Exception:  # noqa: BLE001   (a record this program does not understand must not hold up the other trades)

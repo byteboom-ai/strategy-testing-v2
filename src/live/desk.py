@@ -57,7 +57,7 @@ class Desk:
     def _open_positions(self):
         e = self.m.executor
         if e is None:
-            return [dict(p, qty=p.get("qty") or p["notional"] / p["entry_price"]) for p in self.m.book.open_positions()]
+            return []
         out = []
         for leg in getattr(e, "legs", {}).values():
             if leg["state"] in ("OPEN", "CLOSING") and leg.get("entry_price"):
@@ -67,7 +67,7 @@ class Desk:
         return out
 
     def open_trades(self, now, px) -> list[dict]:
-        """px must come from where the trades are: demo prices for demo trades, production prices for the paper book."""
+        """px must come from where the trades are: demo prices."""
         cfg, rows = self.m.cfg, []
         if self.m.executor is not None:                       # demo trades follow the demo book's rules (it may have no 24-hour close)
             cfg = getattr(getattr(self.m.executor, "book", None), "cfg", None) or cfg
@@ -97,8 +97,8 @@ class Desk:
     # ------------------------------------------------------------------ closed trades
     def history(self) -> list[dict]:
         e = self.m.executor
-        book = e.book.closed if e is not None and hasattr(e, "book") else self.m.book.closed
-        trades = e.effective_trades() if e is not None else self.m.book.closed
+        book = e.book.closed if hasattr(e, "book") else []
+        trades = e.effective_trades() if e is not None else []
         rows = []
         for t in trades:
             n = results_mod.normalize(t)

@@ -7,8 +7,6 @@ port = 8766                     # Version 1 uses 8765; Version 2 refuses to use 
 
 [bot]
 poll_seconds = 20
-reference_capital = 1000        # paper book only: capital per strategy
-enter_existing_signals = true   # paper book only
 daily_loss_limit = 0.02         # stop new entries after losing this share of the futures equity in one UTC day
 dryrun_assumed_equity = 5000
 
@@ -101,7 +99,7 @@ extension_enabled = false       # false = every trade is closed at 24 hours, wha
                                 # true is only the second of two switches: [ai] mode = "real" and execute = true are needed as well
 time_limit_enabled = true       # true = demo trades are closed 24 hours after the fill (the rule as always).
                                 # false = NO 24-hour close on demo trades: the stop-loss, the strategy's exit signal or a checked EXIT
-                                # ends them (rule B of results_hold_study/REPORT.md). The paper book keeps the limit. Not together with
+                                # ends them (rule B of results_hold_study/REPORT.md). Not together with
                                 # extension_enabled = true. V2_TIME_LIMIT in the environment wins over this line.
 min_profit = 0.02               # price return from the real fill price (1x) an extended trade must have, and keep
 period_hours = 4                # one extension lasts this long; then a new decision is needed
@@ -111,7 +109,7 @@ absolute_max_hours = 72         # no trade is held longer than this, whatever th
 
 # Short selling. Today eight of the nine strategies only buy (Pairs trading is the one that also sells short). With this switch the
 # five strategies that have a natural short side (1 Trend following, 2 Mean reversion, 6 Dual momentum, 7 MVRV, 8 Fear & Greed) may also
-# bet on a fall, with the mirror image of their buy rule (src/strategies/variants.py). It applies to the paper record and to demo trades.
+# bet on a fall, with the mirror image of their buy rule (src/strategies/variants.py). It applies to demo trades.
 # The short rules were tested offline on one falling six-month period only (results_variants_study/REPORT.md): that is not proof.
 [strategies]
 shorts = false                  # false = every strategy as always. true = all five. Or a list of strategy numbers, for example [1, 6, 8].

@@ -228,7 +228,7 @@ def rig(tmp_path, balance, **kw):
     clock = Clock("now")                                              # the demo account stamps real time
     g = sf.SafetyGuard(tmp_path, clock=clock)
     dry = DryRunExecutor(tmp_path / "dry", ExecConfig(), {}, 0.0, 5000.0)
-    m = Monitor(settings(state_dir=tmp_path / "paper"), feed=_NoFeed(), demo=acct, dryrun=dry, safety=g)
+    m = Monitor(settings(state_dir=tmp_path / "state"), feed=_NoFeed(), demo=acct, dryrun=dry, safety=g)
     return m, g, acct
 
 

@@ -1,4 +1,4 @@
-"""The dashboard keeps the PAPER book and the REAL executor apart and shows, per real order, what Binance received."""
+"""The dashboard shows the REAL demo trades only and, per real order, what Binance received."""
 import json
 
 import httpx
@@ -82,18 +82,22 @@ def test_a_refused_protective_order_is_listed_with_its_reason(tmp_path):
     assert refused and "immediately trigger" in refused[0]["note"].lower() and snap["real"]["positions"] == []
 
 
-# ------------------------------------------------------------------ paper vs real
-def test_paper_positions_are_never_shown_as_real_positions(tmp_path):
+# ------------------------------------------------------------------ demo trades only
+def test_only_the_trades_of_the_demo_account_are_shown_and_an_old_simulated_book_is_ignored(tmp_path):
     ex, fx, g = open_trade(tmp_path)
+    (tmp_path / "state").mkdir(exist_ok=True)
+    old = tmp_path / "state" / "live_state.json"                                 # what earlier versions wrote: simulated trades
+    old.write_text(json.dumps(dict(positions={"2:BTC": dict(key="2:BTC", sid=2, name="Mean reversion", coin="BTC", dir=1)}, closed=[dict(sid=2, net_pnl=99.0)])))
+    before = old.read_bytes()
     m = monitor(tmp_path, ex, g, fx)
-    m.book.step(T0, [sig(sid=2)], {"BTC": 45000.0}, {}, prices_ok=True)         # the paper book opens its own position
-    assert "2:BTC" in m.book.positions and "2:BTC" not in ex.legs
+    set_signal(m, 2, "BTC", T0 + pd.Timedelta(hours=1))
+    m.cycle()                                                                    # a whole round of the program with the demo executor
+    set_signal(m, 2, "BTC", T0 + pd.Timedelta(hours=1))
     snap = m.build_snapshot()
     assert [t["qty"] for t in snap["open_trades"]] == [ex.legs["1:BTC"]["qty"]]   # only the executor's leg (real quantity)
-    assert len(snap["paper"]["open"]) == 1 and "qty" not in snap["paper"]["open"][0] and "PAPER" in snap["paper"]["label"]
-    set_signal(m, 2, "BTC", T0 + pd.Timedelta(hours=1))
-    r2 = row(m.build_snapshot(), 2)
-    assert "REAL position" not in r2["detail"] and "no real position" in r2["detail"] and r2["paper"].startswith("paper (simulated")
+    r2 = row(snap, 2)
+    assert "REAL position" not in r2["detail"] and "no real position" in r2["detail"] and "paper" not in r2 and "paper" not in snap
+    assert "paper" not in json.dumps(snap, default=str).lower() and old.read_bytes() == before
 
 
 def test_a_real_leg_is_labelled_real_in_the_strategy_row(tmp_path):
@@ -103,10 +107,10 @@ def test_a_real_leg_is_labelled_real_in_the_strategy_row(tmp_path):
     assert "REAL position" in row(m.build_snapshot(), 1)["detail"]
 
 
-def test_without_an_executor_the_paper_book_is_still_shown_and_real_is_absent(tmp_path):
+def test_without_an_executor_no_trade_and_no_balance_is_shown(tmp_path):
     m = Monitor(settings(state_dir=tmp_path / "state"), feed=_NoFeed())
     snap = m.build_snapshot()
-    assert snap["real"] is None and "PAPER" in snap["paper"]["label"]
+    assert snap["real"] is None and snap["open_trades"] == [] and snap["account"]["source"] == "none" and snap["account"]["balance"] is None
 
 
 # ------------------------------------------------------------------ eligibility text
@@ -154,7 +158,7 @@ def test_snapshot_is_json_safe_leaks_no_secret_and_the_dashboard_page_has_the_ne
     page = (Path(__file__).resolve().parents[1] / "src" / "live" / "static" / "index.html").read_text(encoding="utf-8")
     for needle in ("verifyCard", "REAL open positions", "Eligible for a real Demo order?", "orders", "Why this trade was opened", "Why it closed"):
         assert needle in page
-    assert "PAPER" not in page and "s.paper" not in page.lower()                 # the simulated book is not shown next to real demo trades
+    assert "paper" not in page.lower()                                           # no simulated trades next to real demo trades
 
 
 def test_strategies_sharing_one_exchange_position_are_confirmed_by_their_total(tmp_path):

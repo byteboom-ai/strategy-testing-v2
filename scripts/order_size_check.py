@@ -2,7 +2,7 @@
 
     python scripts/order_size_check.py [--capital 1111.07 --capital 300 ...]
 
-For every strategy and every coin it can trade: the live signal now, the order size the Book would ask for, and what is left after
+For every strategy and every coin it can trade: the live signal now, the order size the bot would ask for, and what is left after
 Binance's quantity step / minimum-size rules (the same rounding function the executor uses). Public market data only.
 """
 import sys
@@ -16,7 +16,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src import strategies  # noqa: E402
 from src.config import ExecConfig  # noqa: E402
-from src.live.book import Book  # noqa: E402
 from src.live.demo import DemoClient  # noqa: E402
 from src.live.execution import SymbolRules  # noqa: E402
 from src.live.executor import MARGIN_BUFFER, load_arm  # noqa: E402
@@ -60,7 +59,7 @@ def main(argv) -> int:
         feed.refresh()
     print("DATA SOURCES:", {k: ("OK" if k not in feed.errors else feed.errors[k]) for k in ("prices", "candles 1d", "candles 4h", "candles 1h", "funding", "fng", "mvrv")})
     cfg = ExecConfig()
-    mon = Monitor(s, feed=feed, book=Book(cfg, None, caps[0], False))     # in-memory Book: nothing is written
+    mon = Monitor(s, feed=feed)                                           # no executor: nothing is sent, nothing is written
     mon._compute_raw()
     now = pd.Timestamp.now(tz="UTC")
     d = feed.data

@@ -1,2 +1,2 @@
-"""Live monitoring: real-time Binance market data -> the nine strategies' signals -> paper positions that follow the
-4-24h rule -> dashboard. No orders are placed in this version."""
+"""Live monitoring: real-time Binance market data -> the nine strategies' signals -> trades on the Binance DEMO account
+(only when demo execution is on and armed) -> dashboard. Nothing is simulated beside them."""

@@ -1,7 +1,7 @@
 """Step 2 dry run on REAL data: what would the demo execution send right now? NOTHING is sent to Binance.
 
 Uses real prices/signals (public data), the real demo exchange rules and the real (empty) demo futures balance (read-only),
-and the planned 5,000 USDT equity for sizing. Writes only to state_v2/demo_dryrun/whatif/ (the paper state is never touched).
+and the planned 5,000 USDT equity for sizing. Writes only to state_v2/demo_dryrun/whatif/ (no other record is touched).
 Needs V2_BINANCE_TRADING_MODE=demo.
 """
 import dataclasses
@@ -36,7 +36,7 @@ def main() -> None:
     folder = s0.state_dir / "demo_dryrun" / "whatif"
     shutil.rmtree(folder, ignore_errors=True)               # scratch folder of this report only
     folder.mkdir(parents=True)
-    s = dataclasses.replace(s0, state_dir=folder / "paper")
+    s = dataclasses.replace(s0, state_dir=folder / "state")
     cl = DemoClient(s0)
     rules = SymbolRules.from_exchange_info(cl.public("futures", "/fapi/v1/exchangeInfo"))
     avail = float(cl._signed("futures", "/fapi/v2/account").get("availableBalance", 0))

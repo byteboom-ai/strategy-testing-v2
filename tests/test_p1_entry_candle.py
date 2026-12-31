@@ -30,7 +30,7 @@ def candles(side, hits, start, hours=1, base=1000.0, reach=300.0, small=1.0):
     return {"BTC": pd.DataFrame(dict(open=base, high=high, low=low, close=base), index=idx)}
 
 
-# ====================================================================== the rule (paper book: the fill is the moment of the entry)
+# ====================================================================== the rule (the book alone: the fill is the moment of the entry)
 @SIDES
 @pytest.mark.parametrize("into", [MS, 15 * SEC, 5 * M, 30 * M, 59 * M + 59 * SEC, H - MS], ids=str)
 def test_the_candle_in_which_the_trade_was_filled_never_triggers_its_stop(tmp_path, side, into):

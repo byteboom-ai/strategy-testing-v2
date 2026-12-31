@@ -196,32 +196,42 @@ def test_the_same_strategy_and_coin_twice_are_two_trades(rig):
     assert r.discord.ids() == [a, b] and a != b and "PROFIT" in embed(r.discord.got[1][0])["title"]
 
 
-def test_paper_demo_and_live_are_separate(rig, tmp_path):
-    r = rig(report=("PAPER", "DEMO", "LIVE"))
+def test_demo_and_live_are_separate(rig, tmp_path):
+    r = rig(report=("DEMO", "LIVE"))
     live = FakeV2(tmp_path / "state_v2", "live_exec")
-    d, key, x = r.v2.open(1, "BTC"), r.v2.paper_open(1, "BTC"), live.open(1, "BTC")
+    d, x = r.v2.open(1, "BTC"), live.open(1, "BTC")
     r.at(1)
-    assert {e: r.store.ids(e) for e in config.ENVIRONMENTS} == dict(PAPER={"P-1-BTC-L-26123112"}, DEMO={d}, LIVE={x}) and d == x
+    assert {e: r.store.ids(e) for e in config.ENVIRONMENTS} == dict(DEMO={d}, LIVE={x}) and d == x
     live.ask(x, 1, 5)
     live.answer(x, 1, 5, "HOLD")
-    r.v2.paper_close(key, 30, 49_500.0, -1.0, -1.1)
     r.v2.close(d, 30, 52_000.0, reason="tp")
     live.close(x, 30, 49_000.0)
     r.at(32, rounds=6)
     got = {embed(m)["description"].split("\n")[1].split(" · ")[2].strip("*"): m for m, _ in r.discord.got}
-    assert set(got) == {"PAPER", "BINANCE DEMO", "LIVE"} and len(r.discord.got) == 3
-    assert [table(got[k], "Result")["Net realized PnL"] for k in ("PAPER", "BINANCE DEMO", "LIVE")] == ["-$1.10", "+$3.92", "-$2.08"]
-    assert [table(got[k], "Claude AI activity")["Total Claude calls"] for k in ("PAPER", "BINANCE DEMO", "LIVE")] == ["0", "0", "1"]
-    assert "simulated, no order was sent" in text(got["PAPER"]) and "Funding" not in table(got["PAPER"], "Result") and "Trend following" in text(got["PAPER"])
+    assert set(got) == {"BINANCE DEMO", "LIVE"} and len(r.discord.got) == 2
+    assert [table(got[k], "Result")["Net realized PnL"] for k in ("BINANCE DEMO", "LIVE")] == ["+$3.92", "-$2.08"]
+    assert [table(got[k], "Claude AI activity")["Total Claude calls"] for k in ("BINANCE DEMO", "LIVE")] == ["0", "1"]
 
 
-def test_paper_trades_are_kept_but_not_reported_unless_asked_for(rig):
+def test_the_old_simulated_trades_are_not_read_and_what_is_left_of_them_is_not_shown(rig, capsys, monkeypatch):
+    """Until 31 December 2026 Version 2 also kept simulated ("paper") trades in live_state.json, and this monitor collected them."""
     r = rig()
-    key = r.v2.paper_open()
-    r.at(1)
-    r.v2.paper_close(key, 30, 51_000.0, 2.0, 1.9)
+    r.v2._put(r.v2.dir / "live_state.json", dict(closed=[], positions={"1:BTC": dict(key="1:BTC", sid=1, coin="BTC", dir=1, entry_time=iso(0), entry_price=50_000.0,
+                                                                                     entry_key="1:BTC:1:2026-12-31T12:00:00+00:00")}))
+    old_open, old_closed = "P-2-BTC-L-26123008", "P-1-BTC-L-26123008"                       # rows that an earlier monitor stored
+    r.store.saw_open("PAPER", old_open, "2:BTC", ms(0))
+    r.store.saw_open("PAPER", old_closed, "1:BTC", ms(0))
+    r.store.saw_closed("PAPER", old_closed, "1:BTC", ms(0), ms(0))
+    t = r.v2.open()
+    r.at(1, rounds=2)
+    r.v2.close(t, 30, 51_000.0)
     r.at(40, rounds=3)
-    assert r.discord.calls == 0 and r.store.counts() == dict(muted=1) and r.store.records("PAPER", "P-1-BTC-L-26123112")["closed"][0]["net_pnl"] == 1.9
+    assert r.store.ids("PAPER") == {old_open, old_closed} and r.discord.ids() == [t] and r.store.counts() == dict(sent=1) and not r.store.unreported()
+    for args in (["status"], ["preview", old_closed], ["resend", old_closed]):
+        monkeypatch.setattr(cli, "load", lambda: r.cfg)
+        assert cli.main(args) == (0 if args == ["status"] else 1)
+    shown = capsys.readouterr()
+    assert "PAPER" not in shown.out and "BINANCE DEMO        : 0 open, 1 closed" in shown.out and "muted" not in shown.out and r.discord.calls == 1
 
 
 # ====================================================================== closing, holding time, money
@@ -681,12 +691,12 @@ def test_the_webhook_comes_from_the_environment_and_is_never_shown(tmp_path):
     assert c.webhook.path in HOOK and "TEST-not-a-real-token" not in repr(c) and c.report == {"DEMO", "LIVE"}
     bad = config.load(dict(env, DISCORD_WEBHOOK_URL="https://evil.example/api/webhooks/1/secret-secret-secret"), tmp_path / "none")
     assert bad.webhook is None and bad.webhook_problem and "secret-secret" not in bad.webhook_problem
-    (tmp_path / "e").write_text(f"# note\nDISCORD_WEBHOOK_URL='{HOOK}'\nTRADE_MONITOR_REPORT=PAPER\n", encoding="utf-8")
+    (tmp_path / "e").write_text(f"# note\nDISCORD_WEBHOOK_URL='{HOOK}'\nTRADE_MONITOR_REPORT=LIVE\n", encoding="utf-8")
     c = config.load({}, tmp_path / "e")
-    assert c.webhook.path in HOOK and c.report == {"PAPER"} and config.load(dict(TRADE_MONITOR_REPORT="demo"), tmp_path / "e").report == {"DEMO"}
+    assert c.webhook.path in HOOK and c.report == {"LIVE"} and config.load(dict(TRADE_MONITOR_REPORT="demo"), tmp_path / "e").report == {"DEMO"}
 
 
-@pytest.mark.parametrize("env", [dict(TRADE_MONITOR_REPORT="REAL"), dict(TRADE_MONITOR_POLL_SECONDS="0"), dict(TRADE_MONITOR_POLL_SECONDS="x"),
+@pytest.mark.parametrize("env", [dict(TRADE_MONITOR_REPORT="REAL"), dict(TRADE_MONITOR_REPORT="PAPER,DEMO"), dict(TRADE_MONITOR_POLL_SECONDS="0"), dict(TRADE_MONITOR_POLL_SECONDS="x"),
                                  dict(TRADE_MONITOR_DATA_DIR="state_v2/monitor"), dict(TRADE_MONITOR_DATA_DIR=".")])
 def test_settings_that_cannot_work_are_refused(env, tmp_path):
     with pytest.raises(config.BadSetting):

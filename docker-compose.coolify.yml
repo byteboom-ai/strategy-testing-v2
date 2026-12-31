@@ -52,7 +52,7 @@ services:
     environment:
       # The Discord webhook (secret). Empty = everything is collected and the reports wait until it is set.
       DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
-      # Empty = DEMO,LIVE. PAPER,DEMO,LIVE = the simulated trades are reported too.
+      # Empty = DEMO,LIVE (Version 2 makes demo trades only; it has no live mode).
       TRADE_MONITOR_REPORT: ${TRADE_MONITOR_REPORT:-}
     volumes:
       - {type: volume, source: state_v2, target: /app/state_v2, read_only: true, volume: {nocopy: true}}

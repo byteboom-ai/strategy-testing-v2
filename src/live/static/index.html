@@ -246,7 +246,6 @@ function detail(t, open) {
       ["Stop-loss", price(t.sl)], ["Take-profit", t.tp == null ? "none" : price(t.tp)], open ? ["Loss if stopped", t.risk == null ? "n/a" : money(-t.risk)] : null, open ? ["Profit at take-profit", t.reward == null ? "n/a" : money(t.reward, true)] : ["Before fees", money(t.gross, true)], open ? ["Entry fee", money(t.fee)] : ["Fees", money(t.fees)], ["Funding", money(t.funding, true), cls(t.funding)], open ? null : ["Net result", money(t.net, true), cls(t.net)], ["Entry slippage", money(t.slippage)], open ? null : ["Exit slippage", money(t.exit_slippage)]]),
       open ? null : h("p", "small", "Net = before fees - fees + funding. Slippage is already inside the prices." + (!t.pnl_source || t.pnl_source === "fills" ? "" : " These figures are not complete: " + t.pnl_source + "."))),
     confPart(t),
-    S.account.source !== "demo" ? h("section", "part", h("h3", null, "Order records"), h("p", "small", "None. This is a simulated trade: no order was sent to Binance.")) :
     h("section", "part", h("h3", null, "Binance records"), facts([["Entry order", t.order_id ? String(t.order_id) : "n/a"], open ? null : ["Exit order", t.exit_order_id ? String(t.exit_order_id) : "n/a"], open ? null : ["Closed by", t.closed_by || "n/a"], leg ? ["Stop-loss order", yn(leg.stop_on_exchange), leg.stop_on_exchange === false ? "down" : ""] : null])));
   requestAnimationFrame(() => drawTrade(box, t));
   return d;
@@ -258,7 +257,7 @@ function choose(kind, id) { sel[kind] = id; draw(); if (innerWidth <= 1100) docu
 function openTab() {
   const T = S.desk.open; if (!T.some(t => t.id === sel.open)) sel.open = T.length ? T[0].id : null;
   const real = S.account.source === "demo", cur = T.find(t => t.id === sel.open);
-  const list = card(real ? "REAL open positions" : "Simulated open positions", real ? "Orders on your Binance Demo account (virtual funds). Select one to see why it is open." : "No orders are being sent",
+  const list = card(real ? "REAL open positions" : "Open positions", real ? "Orders on your Binance Demo account (virtual funds). Select one to see why it is open." : "Demo trading is off: no orders are sent to Binance Demo, so there are no trades",
     table([["Coin"], ["Strategy"], ["P&L", "num"], ["Entry / now", "num"], ["Stop / target", "num"], ["Open for", "num"], ["Closes in", "num"], ["Claude"]], T.map(t => h("tr", pick("open", t.id), cells([
       [h("div", null, h("b", null, t.coin), h("span", "small", t.side === "long" ? "Long" : "Short")), ""], [h("div", null, short(t.strategy), h("span", "small", money(t.notional) + " position"))],
       [h("div", null, h("b", cls(t.pnl), money(t.pnl, true)), h("span", "small", pct(t.pnl_pct))), "num"], [h("div", null, price(t.entry_price), h("span", "small", price(t.price))), "num"], [h("div", null, price(t.sl), h("span", "small", t.tp == null ? "no target" : price(t.tp))), "num"], [since(t.entry_time), "num"], [t.max_exit ? since(t.max_exit, true) : "no limit", "num"], ai(t)]))), "No open trades. The Strategies tab shows what each strategy is waiting for."));
@@ -357,7 +356,7 @@ const dotOf = s => s === "connected" ? "ok" : /delayed|partial|not_checked/.test
 const kpi = ([l, v, n, c]) => h("div", "kpi", h("span", "lab", l), h("b", c || "", v), h("span", "small", n || ""));
 function frame() {
   const a = S.account, demo = a.source === "demo", t = S.results.totals, T = S.desk.open;
-  $("mode").textContent = demo ? "Binance Demo, virtual funds" : S.execution.mode === "dryrun" ? "Dry run, no orders sent" : "Simulation, no orders sent"; $("mode").className = "tag" + (demo ? "" : " warn");
+  $("mode").textContent = demo ? "Binance Demo, virtual funds" : S.execution.mode === "dryrun" ? "Dry run, no orders sent" : "Not trading, no orders sent"; $("mode").className = "tag" + (demo ? "" : " warn");
   $("status").replaceChildren(...S.connections.map(c => h("span", {title:c.detail}, h("span", "dot " + dotOf(c.status)), c.name.replace("Binance ", "").replace(/^./, x => x.toUpperCase()) + (c.status === "connected" ? "" : ": " + (LAB[c.status] || c.status)))), h("span", {title:S.ai ? S.ai.text : ""}, h("span", "dot " + (S.ai && AI[S.ai.status] ? AI[S.ai.status][1] : "")), "AI: " + (S.ai ? (AI[S.ai.status] || [S.ai.status])[0] : "no status")), h("span", null, "Updated ", h("span", {id:"age"}, "just now")));
   const b = []; if (S.error) b.push(h("div", "banner err", "Problem: " + S.error)); if (S.desk.error) b.push(h("div", "banner err", "Trade details could not be built (" + S.desk.error + "). Trading is not affected; see bot.log."));
   const sf = S.safety; if (sf) { Object.keys(sf.alerts || {}).forEach(k => b.push(h("div", "banner err", "Critical: " + (sf.alerts[k].text || k)))); if (sf.halted) b.push(h("div", "banner err", "Trading is halted, no new entries. " + (sf.halted.reason || "") + " To resume: python scripts/emergency_stop.py resume --yes"));

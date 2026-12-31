@@ -45,6 +45,7 @@ class World:
         """(Also used for a restart: a new program, the same files.)"""
         self.m = Monitor(st.LiveSettings(state_dir=self.dir), feed=self.feed, clock=lambda: self.now, strategy_list=[strategies.TrendFollowing()] if hasattr(
             strategies, "TrendFollowing") else [s for s in strategies.get() if s.id == 1])
+        self.book = Book(ExecConfig(), self.dir / "book.json", 1000.0)               # the trading rules, fed with the program's own signals
 
     def load(self, off=False, damage=None):
         last = last_boundary(self.now, "1d") - DAY
@@ -60,7 +61,8 @@ class World:
         self.feed.prices_at = self.now
         self.m.cycle()
         assert not self.m.last_cycle_error
-        return self.m.book
+        self.book.step(self.now, self.m._signals(self.now), self.feed.prices.copy(), self.feed.data.candles.get("1h", {}), prices_ok=self.feed.prices_fresh())
+        return self.book
 
 
 def opened(tmp_path):
@@ -107,22 +109,22 @@ def test_damaged_data_never_closes_a_trade_and_never_holds_up_the_stop_or_the_24
     row = next(r for r in w.m.build_snapshot()["strategies"] if r["n"] == 1)
     assert row["exits_paused"]                                                     # and the dashboard says why
     w.price = 90.0                                                                 # the stop-loss still works ...
-    assert not w.cycle(NEXT + pd.Timedelta(minutes=1)).positions and {t["reason"] for t in w.m.book.closed} == {"sl"}
+    assert not w.cycle(NEXT + pd.Timedelta(minutes=1)).positions and {t["reason"] for t in w.book.closed} == {"sl"}
 
     w2 = opened(tmp_path / "b")
     w2.now = NEXT
     w2.load(off=True, damage=DAMAGE[name])
     w2.cycle(OPEN + 23 * H + pd.Timedelta(minutes=59))
-    assert len(w2.m.book.positions) == 2
+    assert len(w2.book.positions) == 2
     w2.cycle(OPEN + 24 * H)                                                        # ... and so does the 24-hour limit
-    assert not w2.m.book.positions and {t["reason"] for t in w2.m.book.closed} == {"time"}
+    assert not w2.book.positions and {t["reason"] for t in w2.book.closed} == {"time"}
 
 
 def test_a_real_signal_off_on_good_data_closes_the_trade(tmp_path):
     w = opened(tmp_path)
     w.now = NEXT
     w.load(off=True)
-    assert not w.cycle().positions and {t["reason"] for t in w.m.book.closed} == {"signal"}
+    assert not w.cycle().positions and {t["reason"] for t in w.book.closed} == {"signal"}
     assert not next(r for r in w.m.build_snapshot()["strategies"] if r["n"] == 1)["exits_paused"]
 
 
@@ -177,9 +179,9 @@ def test_a_trade_whose_strategy_sends_no_signal_at_all_still_has_its_stop_and_it
         w.m.strategies = []                                                        # e.g. the strategy was switched off
         w.feed.version += 1
         w.cycle(OPEN + pd.Timedelta(minutes=30))
-        assert len(w.m.book.positions) == 2
+        assert len(w.book.positions) == 2
         w.price = price
-        assert not w.cycle(when).positions and {t["reason"] for t in w.m.book.closed} == {reason}
+        assert not w.cycle(when).positions and {t["reason"] for t in w.book.closed} == {reason}
 
 
 def test_a_check_that_crashes_is_not_a_pass(tmp_path, monkeypatch):
@@ -193,7 +195,7 @@ def test_a_check_that_crashes_is_not_a_pass(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("name,closes", [("one coin is missing", False), ("a price is impossible", False), (None, True)])
 def test_the_same_rule_holds_for_real_demo_orders(tmp_path, name, closes):
-    w = World(tmp_path / "paper")
+    w = World(tmp_path / "state")
     w.load()
     w.cycle()
     ex, fx, g = rig(tmp_path)

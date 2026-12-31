@@ -1,4 +1,6 @@
-"""Ties it together: live feed -> strategy signals -> paper book -> a small snapshot for the dashboard."""
+"""Ties it together: live feed -> strategy signals -> demo execution -> a small snapshot for the dashboard.
+
+The only trades are those of the demo executor (real orders on the Binance DEMO account). Without it there are no trades: nothing is simulated."""
 from __future__ import annotations
 
 import dataclasses
@@ -12,7 +14,7 @@ import pandas as pd
 from ..strategies import variants
 from ..config import ExecConfig
 from ..indicators import atr
-from .book import Book, Signal
+from .book import Signal
 from . import activity as activity_mod
 from . import results as results_mod
 from .desk import Desk
@@ -42,7 +44,7 @@ def _num(v):
 
 
 class Monitor:
-    def __init__(self, settings: LiveSettings, feed: LiveFeed | None = None, book: Book | None = None, strategy_list=None,
+    def __init__(self, settings: LiveSettings, feed: LiveFeed | None = None, strategy_list=None,
                  clock=None, demo=None, dryrun=None, safety=None, executor=None, demo_market=None, startup=None, manager=None,
                  actor=None, hold=None, clock_watch=None, run_token=None):
         self.s = settings
@@ -67,8 +69,6 @@ class Monitor:
         self.clock = clock or (lambda: pd.Timestamp.now(tz="UTC"))
         self.feed = feed or LiveFeed(clock=self.clock)
         self.cfg = ExecConfig()
-        self.book = book or Book(self.cfg, settings.state_dir / "live_state.json", settings.reference_capital,
-                                 settings.enter_existing_signals)
         self.strategies = strategy_list if strategy_list is not None else variants.active(getattr(settings, "shorts", ()))     # () = strategies.get()
         self._raw: dict[int, dict] = {}            # sid -> latest signal row (recomputed when new data arrives)
         self._raw_version = -1
@@ -83,13 +83,13 @@ class Monitor:
 
     # ------------------------------------------------------------------ per-strategy results (display only)
     def results_view(self, open_rows=None) -> dict:
-        """Live results per strategy next to the backtest. Demo fills when demo execution is on, otherwise the paper book."""
+        """Live results per strategy next to the backtest: demo fills only. Without demo execution there are none."""
         if self._backtest is None:
             self._backtest = results_mod.load_backtest()
         if self.executor is not None:
             trades, source = self.executor.effective_trades(), "Binance demo account (real fills, real fees)"
         else:
-            trades, source = self.book.closed, "Paper book (simulated; costs estimated)"
+            trades, source = [], "none (no orders are sent to Binance Demo)"
         names = {st.id: st.name for st in self.strategies}
         rows = results_mod.strategy_results(trades, self.last_open_rows if open_rows is None else open_rows, names, self._backtest)
         return dict(rows=rows, totals=results_mod.totals(rows), source=source, min_trades=results_mod.MIN_TRADES,
@@ -151,18 +151,17 @@ class Monitor:
                 self._compute_raw()
             now = self.clock()
             sigs, px = self._signals(now), self.feed.prices.copy()          # (the copy keeps its "production" label)
-            c1h, ok = self.feed.data.candles.get("1h", {}), self.feed.prices_fresh()
-            self.book.step(now, sigs, px, c1h, prices_ok=ok)
+            ok = self.feed.prices_fresh()
             if self._owner():
                 if self.executor is not None:
                     self._executor_cycle(now, sigs, px, ok)
                 self._owner() and self._close_all_tick(now)
-            if self.dryrun is not None:           # same decisions, separate book: journals the orders that would be sent
+            if self.dryrun is not None:           # the same decisions in a book of its own: journals the orders that would be sent
                 self._safety_tick()
                 dsigs = sigs
                 if self.safety is not None and self.safety.halted():
                     dsigs = [dataclasses.replace(g, fresh=False) for g in sigs]   # halted: no NEW entries; exits, stop-loss, 4-24h still run
-                self.dryrun.step(now, dsigs, px, c1h, prices_ok=ok)
+                self.dryrun.step(now, dsigs, px, self.feed.data.candles.get("1h", {}), prices_ok=ok)
             self.last_cycle_error = ""
         except Exception as e:  # noqa: BLE001   (the loop must survive anything)
             from .settings import redact
@@ -485,21 +484,18 @@ class Monitor:
                                  exits_paused="" if r is None else r.get("exit_block") or ""))
                 continue
             paused = r.get("exit_block") or ""
-            acts, notes, elig, paper = [], [], [], []
+            acts, notes, elig = [], [], []
             for c, w in r["weights"].items():
                 d = int(np.sign(w)) if abs(w) > 1e-9 else 0
-                ppos = self.book.positions.get(f"{st.id}:{c}")                                  # paper book position (simulated)
                 leg = self.executor.legs.get(f"{st.id}:{c}") if real else None                  # real Demo position (executor)
                 leg = leg if leg and leg["state"] in ("OPEN", "CLOSING") else None
-                pos = ({"dir": leg["dir"], "entry_time": leg["entry_time"]} if leg else None) if real else ppos
+                pos = {"dir": leg["dir"], "entry_time": leg["entry_time"]} if leg else None
                 a = self._action(d, pos)
-                if real and ppos is not None:
-                    paper.append(f"{c} {'long' if ppos['dir'] > 0 else 'short'} {_fmt_hold((now - pd.Timestamp(ppos['entry_time'])).total_seconds() / 3600)}")
                 if a == "HOLD":
                     continue
                 acts.append((a, c))
                 if pos is None:
-                    notes.append(f"{c}: " + ("signal ON, no real position" if real else "entering"))
+                    notes.append(f"{c}: " + ("signal ON, no real position" if real else "signal ON, no trade (no orders are sent)"))
                     if real and d != 0:
                         elig.append(f"{c}: " + self._eligibility(st, c, now))
                 else:
@@ -507,12 +503,12 @@ class Monitor:
                     exiting = pos["dir"] != d
                     notes.append(f"{c}: " + (f"in position, no signal exit ({paused})" if exiting and paused
                                               else f"exit allowed in {_fmt_hold(locked)}" if exiting and locked > 0
-                                              else "exiting" if exiting else f"in {'REAL' if real else ''} position {_fmt_hold(-locked + (self.cfg.min_hold_hours or 0))}".replace("  ", " ")))
+                                              else "exiting" if exiting else f"in REAL position {_fmt_hold(-locked + (self.cfg.min_hold_hours or 0))}"))
             kinds = {a for a, _ in acts}
             signal = "HOLD" if not kinds else kinds.pop() if len(kinds) == 1 else "MIXED"
             detail = ", ".join(f"{a} {c}" for a, c in acts) if acts else "no signal, no position"
             rows.append(dict(n=st.id, name=st.name, signal=signal, detail=detail + ("  |  " + "; ".join(notes) if notes else ""),
-                             eligibility="; ".join(elig), exits_paused=paused, paper=("paper (simulated, no orders): " + ", ".join(paper)) if paper else ""))
+                             eligibility="; ".join(elig), exits_paused=paused))
         return rows
 
     def _close_all_row(self) -> list[dict]:
@@ -647,16 +643,6 @@ class Monitor:
                 conditional=sorted(c for c in xalgo if c), open_orders=len(e.get("open_orders") or [])),
             started_at=ex.book.started_at, armed=ex.summary().get("armed"))
 
-    def _paper_view(self, px) -> dict:
-        """The simulated book, kept apart from the real positions: it never sends an order."""
-        rows = []
-        for p in self.book.open_positions():
-            v = self.book.view(p, px.get(p["coin"]))
-            rows.append(dict(strategy=p["name"], coin=p["coin"], side=p["side"], entry_price=p["entry_price"], current_price=v["price"],
-                             pnl_usd=v["upnl_usd"], held=_fmt_hold(v["held_hours"]), entry_time=p["entry_time"]))
-        return dict(label="PAPER book (simulated: no orders are sent, costs are estimated)", open=sorted(rows, key=lambda r: r["entry_time"], reverse=True),
-                    closed=len(self.book.closed))
-
     def _ai_view(self) -> dict:
         """What the dashboard says about the AI advisor. Always present, also when it is off, so the page never leaves it unsaid.
         It is read from what this process actually built (decision layer, actor, hold policy), not from what the settings wish for."""
@@ -712,7 +698,7 @@ class Monitor:
         """Rebuild the activity log from the records the bot already keeps (activity.py reads only; nothing is sent or written)."""
         try:
             e, m = self.executor, self.manager
-            book = e.book if e is not None and hasattr(e, "book") else self.book
+            book = getattr(e, "book", None)
             decider = getattr(m, "decider", None)
             self._activity = activity_mod.build(
                 open_rows=open_rows, history=self._history, orders=list(getattr(getattr(e, "journal", None), "records", None) or ()),
@@ -737,22 +723,8 @@ class Monitor:
     def build_snapshot(self) -> dict:
         now = self.clock()
         px = self.feed.prices
-        open_rows = []
-        for p in self.book.open_positions():
-            v = self.book.view(p, px.get(p["coin"]))
-            open_rows.append(dict(strategy=p["name"], coin=p["coin"], side=p["side"], entry_price=p["entry_price"],
-                                  current_price=v["price"], pnl_usd=v["upnl_usd"], pnl_pct=v["upnl_pct"],
-                                  held=_fmt_hold(v["held_hours"]), held_hours=v["held_hours"], entry_time=p["entry_time"]))
-        open_rows.sort(key=lambda r: r["entry_time"], reverse=True)
-        recent = [dict(time=t["exit_time"], strategy=t["name"], coin=t["coin"], side=t["side"], entry_price=t["entry_price"],
-                       exit_price=t["exit_price"], pnl_usd=t.get("net_pnl"), reason=t["reason"], held=_fmt_hold(t["hold_hours"]))
-                  for t in reversed(self.book.closed[-25:])]
-        realized = sum(t.get("net_pnl") or 0.0 for t in self.book.closed)
-        unreal = sum(r["pnl_usd"] or 0.0 for r in open_rows)
-        start = self.s.reference_capital * len(self.strategies)
         demo_view = self._demo_trading_view(self._demo_prices())       # demo trades: demo prices only
-        if demo_view is not None:
-            open_rows, recent = demo_view["open"], demo_view["recent"]
+        open_rows, recent = (demo_view["open"], demo_view["recent"]) if demo_view is not None else ([], [])      # no demo execution = no trades
         self.last_open_rows = open_rows
         return dict(
             results=self.results_view(open_rows),
@@ -760,15 +732,13 @@ class Monitor:
             execution=(dict(self.executor.summary(), mode="demo") if self.executor is not None else
                        dict(self.dryrun.summary(), mode="dryrun") if self.dryrun is not None else dict(mode="off")),
             account=(demo_view["account"] if demo_view is not None else
-                     dict(source="paper", label="Paper account (shown until the demo account is connected)",
-                          start_balance=round(start, 2), balance=round(start + realized + unreal, 2),
-                          pnl_total=round(realized + unreal, 2), pnl_realized=round(realized, 2), pnl_unrealized=round(unreal, 2),
-                          currency="USDT")),
+                     dict(source="none", label="No demo trading: no orders are sent to Binance Demo", currency="USDT", start_balance=None,
+                          balance=None, pnl_total=None, pnl_realized=None, pnl_unrealized=None)),
             connections=self._connections(), demo=self._demo_view(), ai=self._ai_view(),
             safety=None if self.safety is None else self.safety.view(self.last_reconcile),
             manage=None if self.manager is None else dict(self.manager.view(), error=self.manage_error,
                                                           **({} if self.actor is None else dict(actions=self.actor.view()))),
-            real=self._real_view(px), paper=self._paper_view(px),
+            real=self._real_view(px),
             strategies=self._strategy_rows(now), skipped=[],             # in the set but switched off: none (News trading was archived, it is not in the set)
             open_trades=open_rows, recent_trades=recent, desk=self._desk_view(now, px), prices=dict(px),
             min_hold=self.cfg.min_hold_hours, max_hold=self.cfg.max_hold_hours, poll_seconds=self.s.poll_seconds,

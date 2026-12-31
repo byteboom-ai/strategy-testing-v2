@@ -10,7 +10,6 @@ What Version 2 writes, and what is taken from it:
   actions.jsonl                 what the bot then did, or why it did not
   triggers.jsonl                why a question was asked, and the profit milestones
   safety_events.json            alerts about a trade
-  live_state.json               the PAPER book (simulated trades)
 
 The logs are read from where the last look ended, and that place is saved together with what was read: after a restart nothing is missed and nothing is
 counted twice. A file that cannot be read at this moment (it is being replaced, for example) is simply looked at again at the next look.
@@ -98,13 +97,6 @@ def trade_of_order(client_id: str) -> str | None:
         return client_id
     m = _STOP_OR_EXIT.fullmatch(client_id)
     return None if m is None else "E-" + m.group(1)
-
-
-def paper_id(entry_key: str) -> str:
-    """9:ETH:1:2026-12-31T02:00:00+00:00 -> P-9-ETH-L-26123102, in the style of the demo trades' ids."""
-    sid, coin, d, slot = str(entry_key).split(":", 3)
-    when = iso(to_ms(slot)) or slot
-    return f"P-{sid}-{coin}-{'L' if int(d) > 0 else 'S'}-{when[2:4]}{when[5:7]}{when[8:10]}{when[11:13]}"
 
 
 def corrected(t: dict, fixes) -> dict:
@@ -262,43 +254,10 @@ class OrderTrades:
         self.store.put(self.env, kind, r["id"], str(trade), to_ms(rec.get("time")), rec)
 
 
-class PaperTrades:
-    """The simulated book. It never sends an order, asks no Claude, and its costs are estimates."""
-    env = "PAPER"
-
-    def __init__(self, path: Path, store: Store):
-        self.file, self.store = JsonFile(path), store
-
-    def exists(self) -> bool:
-        return self.file.path.exists()
-
-    def again(self) -> None:
-        self.file.again()
-
-    def funding_known_until(self) -> None:
-        return None
-
-    def look(self, now_ms: int) -> None:
-        if not self.file.look() or not isinstance(self.file.data, dict):
-            return
-        for p in (self.file.data.get("positions") or {}).values():
-            if p.get("entry_key"):
-                tid = paper_id(p["entry_key"])
-                self.store.saw_open(self.env, tid, p.get("key"), now_ms)
-                self.store.put(self.env, "opened", tid, tid, to_ms(p.get("entry_time")), p)
-        for t in self.file.data.get("closed") or []:
-            if not t.get("entry_key") or to_ms(t.get("exit_time")) is None:
-                continue
-            tid = paper_id(t["entry_key"])
-            if self.store.report(self.env, tid) is None:
-                self.store.put(self.env, "closed", tid, tid, to_ms(t["exit_time"]), t)
-                self.store.saw_closed(self.env, tid, t.get("key"), to_ms(t["exit_time"]), now_ms)
-
-
 class Collector:
     def __init__(self, state_dir: Path, store: Store):
         self.state, self.store = Path(state_dir), store
-        self.sources = [OrderTrades("DEMO", self.state / "demo_exec", self.state, store), PaperTrades(self.state / "live_state.json", store),
+        self.sources = [OrderTrades("DEMO", self.state / "demo_exec", self.state, store),
                         OrderTrades("LIVE", self.state / "live_exec", self.state / "live_exec", store)]     # (Version 2 has no live mode today)
         self.marker, self.problem = JsonFile(self.state / MARKER), "not looked yet"
 

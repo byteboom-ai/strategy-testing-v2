@@ -1,8 +1,7 @@
 """Per-strategy results: what each strategy has actually done in live demo trading, next to its backtest. Display only: it reads trade
 records, it never trades, never changes a strategy and never writes to the trade records.
 
-Live numbers come from the real demo fills (net of real fees) when demo execution is on, otherwise from the paper book (estimated
-costs). The first manual test trades (strategy 0 / reason "test") are not strategy trades and are left out. The backtest numbers are the
+Live numbers come from the real demo fills (net of real fees) only. The first manual test trades (strategy 0 / reason "test") are not strategy trades and are left out. The backtest numbers are the
 strict 4-24h-rule run in results/trades_XX_4_24h_rule.csv (stop-loss 1.5 x ATR, take-profit 3 x ATR, as the live trades have).
 """
 from __future__ import annotations
@@ -38,7 +37,7 @@ def _sid(t: dict):
 
 
 def normalize(t: dict) -> dict | None:
-    """One closed trade (demo executor record or paper-book record) in a common shape. None for manual test trades."""
+    """One closed trade (a demo executor record or a record of the book) in a common shape. None for manual test trades."""
     sid = _sid(t)
     if sid in (None, 0) or t.get("reason") == "test" or t.get("manual"):
         return None
@@ -169,8 +168,8 @@ def to_csv(rows: list[dict]) -> str:
 
 def to_text(rows: list[dict], source: str, generated: str) -> str:
     t = totals(rows)
-    demo = source.lower().startswith("binance demo")          # anything else is the paper book: simulated, and it must say so
-    title = "STRATEGY RESULTS (Binance DEMO account, virtual funds)" if demo else "STRATEGY RESULTS (SIMULATED paper book: no orders were sent to Binance)"
+    demo = source.lower().startswith("binance demo")          # anything else is not trading, and it must say so
+    title = "STRATEGY RESULTS (Binance DEMO account, virtual funds)" if demo else "STRATEGY RESULTS (no demo trading: no orders were sent to Binance)"
     out = [title, f"Source: {source}", f"Generated: {generated}", "",
            f"All strategies: {t['trades']} closed trades, net {t['net']:+.2f} USDT after fees and funding ({t['fees']:.2f} fees, {t['funding']:+.2f} funding); "
            f"{t['open']} open trades, open P&L {t['open_pnl']:+.2f} USDT.", ""]

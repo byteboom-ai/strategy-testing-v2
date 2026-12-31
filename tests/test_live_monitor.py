@@ -96,8 +96,6 @@ def test_first_cycle_loads_everything_and_builds_the_five_dashboard_sections(pat
     assert names == ["Binance market data", "Binance demo account"]
     assert snap["connections"][0]["status"] == "connected"
     assert snap["connections"][1]["status"] == "not_connected" and "bitget" not in json.dumps(snap).lower()
-    a = snap["account"]
-    assert a["start_balance"] == 9000.0 and a["balance"] == pytest.approx(a["start_balance"] + a["pnl_total"])
 
 
 def test_candles_are_only_downloaded_again_when_a_new_candle_has_closed(patched):
@@ -148,26 +146,29 @@ def test_a_candle_that_is_not_published_yet_is_not_accepted_as_current(patched, 
     assert feed.candles_fresh("1d") and feed.candles_fresh("4h")      # the other timeframes are unaffected
 
 
-def test_open_trades_and_history_reach_the_dashboard_with_the_requested_fields(patched):
+def test_without_demo_execution_there_are_no_trades_at_all_and_nothing_is_simulated(patched):
+    """The owner wants demo trades only. The simulated trades of earlier versions are gone; their old file is neither read nor changed."""
+    old = json.dumps(dict(positions={"1:BTC": dict(key="1:BTC", sid=1, coin="BTC")}, closed=[dict(sid=1, coin="ETH", net_pnl=5.0)]))
+    (patched / "live_state.json").write_text(old)
     m, feed = make(patched)
-    feed.prices = {"BTC": 101.0, "ETH": 100.0}
-    feed.prices_at = pd.Timestamp.now(tz="UTC")
-    now = pd.Timestamp.now(tz="UTC")
-    from src.live.book import Signal
-
-    old = Signal(1, "Trend following", "1d", now.floor("1D") - pd.Timedelta(days=1), {"BTC": 1.0}, {"BTC": 5.0}, True)
-    m.book.step(now - pd.Timedelta(hours=30), [old], {"BTC": 100.0}, {})            # opened 30h ago ...
-    m.book.step(now, [old], {"BTC": 100.0}, {})                                     # ... closed by the 24h rule
-    new = Signal(2, "Mean reversion", "1d", now.floor("1D") - pd.Timedelta(days=1), {"BTC": 1.0}, {"BTC": 5.0}, True)
-    m.book.step(now, [new], {"BTC": 100.0}, {})
-    snap = m.build_snapshot()
-    ot = snap["open_trades"]
-    assert len(ot) == 1 and set(ot[0]) >= {"coin", "entry_price", "current_price", "pnl_usd", "pnl_pct", "held", "side", "strategy"}
-    assert ot[0]["current_price"] == 101.0 and ot[0]["pnl_usd"] > 0 and ot[0]["entry_price"] == 100.0
-    rt = snap["recent_trades"]
-    assert len(rt) == 1 and rt[0]["reason"] == "time" and set(rt[0]) >= {"coin", "pnl_usd", "entry_price", "exit_price", "held"}
+    m._compute_raw = lambda: m.__dict__.update(_raw_version=feed.version, _raw={st_.id: dict(      # every strategy says BUY on a fresh, complete candle
+        weights={c: 1.0 for c in st_.bases}, time=now_floor(st_.timeframe), atr={c: 1.0 for c in st_.bases}, error="", problem="", table=None) for st_ in m.strategies})
+    m.cycle(); m.cycle()
+    snap = m.snapshot()
+    assert not snap["error"] and all(r["signal"] in ("BUY", "MIXED") for r in snap["strategies"])
+    assert all("no trade (no orders are sent)" in r["detail"] and "position" not in r["detail"] and not r["eligibility"] for r in snap["strategies"])
+    assert snap["open_trades"] == [] and snap["recent_trades"] == [] and snap["desk"]["open"] == [] and m.history() == [] and m.activity()["total"] == 0
     a = snap["account"]
-    assert a["pnl_realized"] == pytest.approx(rt[0]["pnl_usd"]) and a["pnl_total"] == pytest.approx(a["pnl_realized"] + a["pnl_unrealized"])
+    assert a["source"] == "none" and "No demo trading" in a["label"] and {a[k] for k in ("start_balance", "balance", "pnl_total", "pnl_realized", "pnl_unrealized")} == {None}
+    assert snap["results"]["totals"]["trades"] == 0 and snap["execution"] == {"mode": "off"} and snap["real"] is None
+    assert "paper" not in json.dumps(snap).lower() and not hasattr(m, "book")
+    assert (patched / "live_state.json").read_text() == old and [p.name for p in patched.iterdir()] == ["live_state.json"]
+
+
+def now_floor(tf):
+    from src.live.feed import STEP, last_boundary
+
+    return last_boundary(pd.Timestamp.now(tz="UTC"), tf) - STEP[tf]
 
 
 def test_buy_sell_hold_labels(patched):
@@ -180,11 +181,11 @@ def test_buy_sell_hold_labels(patched):
 
 
 def test_strategy_table_shows_lock_time_for_a_pending_exit(patched):
-    m, _ = make(patched)
-    from src.live.book import Signal
+    from types import SimpleNamespace
 
+    m, _ = make(patched)
     now = pd.Timestamp.now(tz="UTC")
-    m.book.step(now - pd.Timedelta(hours=1), [Signal(1, "Trend following", "1d", now.floor("1D") - pd.Timedelta(days=1), {"BTC": 1.0}, {"BTC": 5.0}, True)], {"BTC": 100.0}, {})
+    m.executor = SimpleNamespace(legs={"1:BTC": dict(state="OPEN", dir=1, entry_time=(now - pd.Timedelta(hours=1)).isoformat())})
     m._raw = {1: dict(weights={"BTC": 0.0, "ETH": 0.0}, time=now, atr={}, error="")}
     m.strategies = [s for s in m.strategies if s.id == 1]
     row = m._strategy_rows(now)[0]
@@ -212,12 +213,15 @@ def test_dashboard_server_serves_page_and_state_and_is_read_only(patched, monkey
     assert c.post("/api/order").status_code in (404, 405)               # there is no trading endpoint at all
 
 
-def test_state_file_survives_a_restart_without_duplicate_trades(patched):
-    m, _ = make(patched)
+def test_the_signals_of_all_strategies_open_no_trade_twice_after_a_restart(patched):
+    from src.config import ExecConfig
+    from src.live.book import Book
+
+    m, feed = make(patched)
     m.cycle()
-    n = len(m.book.positions)
-    m2, _ = make(patched)
-    m2.cycle()
-    assert len(m2.book.positions) >= n
-    keys = [p["entry_key"] for p in m2.book.positions.values()]
-    assert len(keys) == len(set(keys))
+    now, px = m.clock(), feed.prices.copy()
+    first = Book(ExecConfig(), patched / "book.json", 1000.0)
+    first.step(now, m._signals(now), px, {}, prices_ok=True)
+    again = Book(ExecConfig(), patched / "book.json", 1000.0)                        # a new program, the same file
+    again.step(now, m._signals(now), px, {}, prices_ok=True)
+    assert first.positions and again.positions == first.positions and len(again.processed) == len(set(again.processed)) == len(first.processed)

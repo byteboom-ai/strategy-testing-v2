@@ -10,7 +10,7 @@ place, change or cancel anything. If it stops, crashes or cannot reach Discord, 
 
 | Part | What is in it |
 |---|---|
-| Heading | PROFIT (green) or LOSS (red), net PnL, symbol, LONG or SHORT, PAPER / BINANCE DEMO / LIVE, strategy, why it closed |
+| Heading | PROFIT (green) or LOSS (red), net PnL, symbol, LONG or SHORT, BINANCE DEMO / LIVE, strategy, why it closed |
 | Opening | entry price, quantity, position size, leverage, date and time |
 | Closing | exit price, date and time, holding time |
 | Stop-loss and take-profit | the first and the last value of both |
@@ -34,7 +34,6 @@ No code of the bot was changed: Version 2 already writes everything down. All fi
 | What the bot did with an answer, or why not | `actions.jsonl` |
 | Why Claude was asked, profit milestones | `triggers.jsonl` |
 | Alerts about a trade | `safety_events.json` |
-| Paper trades | `live_state.json` |
 | Closed trades from a very long downtime | `demo_exec/trades.db` (its bytes are read into memory; the file is never opened as a database, so it is never locked) |
 
 * **A Claude call** is counted when the bot wrote "ask", which it does just before it sends the question. A trigger that was not asked about (daily limit,
@@ -45,7 +44,7 @@ No code of the bot was changed: Version 2 already writes everything down. All fi
   is not used on purpose: several strategies share one Binance position, and that field is worked out from the average entry price of all of them, so it
   would be wrong for a single trade.
 * **Leverage** is always 1x: Version 2 refuses an entry unless Binance shows exactly 1x for that coin.
-* **Trade ID**: the ID of the entry order, for example `E-9-ETH-L-26123102-V2`. Paper trades get one of the same form with `P-`.
+* **Trade ID**: the ID of the entry order, for example `E-9-ETH-L-26123102-V2`.
 
 ## When the message is sent
 
@@ -72,13 +71,12 @@ Environment variables, or lines in `trade_monitor/.env` (copy `.env.example`; th
 | Name | Meaning | Default |
 |---|---|---|
 | `DISCORD_WEBHOOK_URL` | the webhook, a secret. Without it everything is collected and the reports wait | none |
-| `TRADE_MONITOR_REPORT` | whose trades are reported: `PAPER`, `DEMO`, `LIVE` | `DEMO,LIVE` |
+| `TRADE_MONITOR_REPORT` | whose trades are reported: `DEMO`, `LIVE` | `DEMO,LIVE` |
 | `TRADE_MONITOR_STATE_DIR` | Version 2's state folder | `state_v2` |
 | `TRADE_MONITOR_DATA_DIR` | the monitor's own folder | `trade_monitor/data` |
 | `TRADE_MONITOR_POLL_SECONDS` | seconds between two looks | `10` |
 
-Paper trades are collected but not reported unless you add `PAPER`: the paper book follows the same signals as the demo account, so every signal would give
-two messages. Version 2 has no live mode today; `LIVE` is prepared (`state_v2/live_exec/`, same file shapes) and tested with made-up records.
+Version 2 makes demo trades only. It has no live mode today; `LIVE` is prepared (`state_v2/live_exec/`, same file shapes) and tested with made-up records.
 
 **The webhook:** in Discord, open the channel's settings > Integrations > Webhooks > New Webhook > Copy Webhook URL. Anyone who has this address can write
 into the channel, so it belongs only into the settings.

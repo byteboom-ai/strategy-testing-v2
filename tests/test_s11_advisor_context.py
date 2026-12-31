@@ -242,7 +242,7 @@ def test_only_the_demo_book_loses_its_time_limit_and_every_other_rule_stays(tmp_
     with_limit, without = made
     assert with_limit == ExecConfig() and with_limit.max_hold_hours == 24.0
     assert without.max_hold_hours is None and without == dataclasses.replace(ExecConfig(), max_hold_hours=None)     # nothing else differs
-    assert ExecConfig().max_hold_hours == 24.0                                           # the shared default (backtest, paper book) is untouched
+    assert ExecConfig().max_hold_hours == 24.0                                           # the shared default (backtest) is untouched
 
 
 def test_a_book_without_a_time_limit_keeps_a_trade_past_24_hours_and_still_closes_it_on_the_stop_or_the_signal():

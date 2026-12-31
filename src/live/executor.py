@@ -14,7 +14,7 @@ Several strategies share ONE Binance position per coin and side, so every leg ke
 No order, exit or stop, is ever larger than that, and no stop is placed before it is known what the previous one did.
 Duplicate protection: deterministic client ids + a journal that is
 written BEFORE every send and refuses an id it has seen; after an unknown outcome the order is looked up by its client id,
-never blindly re-sent. All state is in files in its own folder (separate from the paper state).
+never blindly re-sent. All state is in files in its own folder (separate from everything else).
 """
 from __future__ import annotations
 
@@ -2115,6 +2115,6 @@ def maybe_build_executor(settings, rules, safety, marks=None, transport=None, fo
     cfg = ExecConfig()
     if not getattr(getattr(settings, "hold", None), "time_limit_enabled", True):
         # the owner switched the 24-hour close off for DEMO trades ([hold] time_limit_enabled / V2_TIME_LIMIT): this book alone gets no
-        # time limit. Stop-loss, signal exit, the 4-hour minimum and every safety rule are untouched. The paper book keeps its limit.
+        # time limit. Stop-loss, signal exit, the 4-hour minimum and every safety rule are untouched.
         cfg = replace(cfg, max_hold_hours=None)
     return DemoExecutor(folder, cfg, rules, factory, settings.state_dir, safety, marks=marks, settings_check=True)

@@ -91,7 +91,8 @@ python scripts/run_live.py             # dashboard at http://127.0.0.1:8766
 python scripts/run_live.py --once      # one round as text, without the dashboard
 ```
 
-Without keys the bot sends nothing. It follows the real market and keeps a paper record: 1,000 USD per strategy, with estimated costs.
+Without keys the bot makes no trades. It follows the real market and shows what each strategy signals. Nothing is simulated: the only trades are
+those on Binance Demo.
 
 ### Trade on Binance Demo
 

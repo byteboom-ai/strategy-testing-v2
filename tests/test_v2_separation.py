@@ -57,9 +57,9 @@ def test_v1_names_inside_the_v2_file_are_ignored_and_reported_without_their_valu
 
 def test_config_file_then_environment_wins(clean_env, tmp_path):
     (tmp_path / "config").mkdir()
-    (tmp_path / "config" / "v2.toml").write_text('[dashboard]\nport = 9001\n[bot]\ndaily_loss_limit = 0.01\nenter_existing_signals = false\n[state]\ndir = "other"\n')
+    (tmp_path / "config" / "v2.toml").write_text('[dashboard]\nport = 9001\n[bot]\ndaily_loss_limit = 0.01\n[state]\ndir = "other"\n')
     s = st.LiveSettings.from_env()
-    assert (s.port, s.loss_limit, s.enter_existing_signals, s.state_dir) == (9001, 0.01, False, tmp_path / "other")
+    assert (s.port, s.loss_limit, s.state_dir) == (9001, 0.01, tmp_path / "other")
     clean_env.setenv("V2_PORT", "9002")
     assert st.LiveSettings.from_env().port == 9002
 
@@ -75,8 +75,7 @@ def test_the_shipped_config_matches_the_built_in_defaults():
     cfg = st.load_config(Path(__file__).resolve().parents[1] / "config" / "v2.toml")
     d = st.LiveSettings()
     assert cfg["dashboard"] == dict(host=d.host, port=d.port) and cfg["state"]["dir"] == st.DEFAULT_STATE_DIR
-    assert cfg["bot"] == dict(poll_seconds=d.poll_seconds, reference_capital=d.reference_capital, enter_existing_signals=d.enter_existing_signals,
-                              daily_loss_limit=d.loss_limit, dryrun_assumed_equity=d.dryrun_assumed_equity)
+    assert cfg["bot"] == dict(poll_seconds=d.poll_seconds, daily_loss_limit=d.loss_limit, dryrun_assumed_equity=d.dryrun_assumed_equity)
 
 
 # ====================================================================== the state folder

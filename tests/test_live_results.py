@@ -31,9 +31,9 @@ def test_manual_test_trades_are_never_counted_as_strategy_trades():
     assert rs.normalize(tr(1, 1.0))["sid"] == 1
 
 
-def test_paper_book_records_work_too_and_unknown_figures_stay_unknown_not_zero():
-    paper = dict(sid=2, name="Mean reversion", coin="ETH", side="short", notional=500.0, net_pnl=-3.2, gross_pnl=-2.0, reason="time", hold_hours=24.0)
-    n = rs.normalize(paper)
+def test_records_of_the_book_work_too_and_unknown_figures_stay_unknown_not_zero():
+    rec = dict(sid=2, name="Mean reversion", coin="ETH", side="short", notional=500.0, net_pnl=-3.2, gross_pnl=-2.0, reason="time", hold_hours=24.0)
+    n = rs.normalize(rec)
     assert n["sid"] == 2 and n["net"] == -3.2 and n["fees"] == pytest.approx(1.2) and n["reason"] == "time" and n["notional"] == 500.0
     n = rs.normalize(dict(tr(1, None), net_pnl=None, gross_pnl=None, fees=None))
     assert n["net"] is None and n["gross"] is None and n["fees"] is None
@@ -135,14 +135,12 @@ def _monitor(patched, monkeypatch, executor=None):
     return m
 
 
-def test_snapshot_contains_results_for_every_strategy_from_the_paper_book(patched, monkeypatch):
+def test_without_demo_execution_every_strategy_is_listed_and_none_has_a_trade(patched, monkeypatch):
     m = _monitor(patched, monkeypatch)
-    m.book.closed.append(dict(sid=1, name="Trend following", coin="BTC", side="long", notional=100.0, net_pnl=1.5, gross_pnl=1.6,
-                              reason="signal", hold_hours=5.0, entry_price=100.0, exit_price=101.5, exit_time="2026-12-22T10:00:00+00:00"))
     snap = m.build_snapshot()
     r = snap["results"]
-    assert "Paper" in r["source"] and len(r["rows"]) == len(m.strategies) and r["min_trades"] == rs.MIN_TRADES
-    assert next(x for x in r["rows"] if x["sid"] == 1)["net"] == 1.5 and r["totals"]["trades"] == 1
+    assert r["source"] == "none (no orders are sent to Binance Demo)" and len(r["rows"]) == len(m.strategies) and r["min_trades"] == rs.MIN_TRADES
+    assert all(x["trades"] == 0 and x["open"] == 0 for x in r["rows"]) and r["totals"]["trades"] == 0
     json.dumps(snap)                                                                      # serialisable
 
 

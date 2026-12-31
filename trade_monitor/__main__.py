@@ -60,7 +60,7 @@ def _status(cfg, store) -> int:
 
 
 def _find(store, trade_id):
-    found = [t for t in store.find(trade_id) if t["status"] == "closed"]
+    found = [t for t in store.find(trade_id) if t["status"] == "closed" and t["env"] in LABEL]
     if not found:
         print(f"No closed trade with the id {trade_id} is known here.", file=sys.stderr)
     return found[0] if found else None

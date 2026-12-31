@@ -34,7 +34,6 @@ class FakeV2:
         self.exec.mkdir(parents=True, exist_ok=True)
         self.logs = folder if exec_folder == "demo_exec" else self.exec
         self.legs, self.trades, self.journal, self.funding = {}, [], [], dict(seen={}, checked_until=ms(-5), unallocated=[], error=None)
-        self.paper = dict(positions={}, closed=[])
         self._put(folder / "V2_INSTANCE.json", dict(instance="v2"))
         self.save()
 
@@ -47,9 +46,6 @@ class FakeV2:
     def save(self):
         self._put(self.exec / "exec_legs.json", dict(legs=self.legs, trades=self.trades[-300:], funding=self.funding))
         self._put(self.exec / "exec_journal.json", dict(records=self.journal))
-
-    def save_paper(self):
-        self._put(self.dir / "live_state.json", self.paper)
 
     def log(self, name, *recs, raw=None):
         with open(self.logs / name, "ab") as f:
@@ -124,19 +120,6 @@ class FakeV2:
         self.answer(tid, n, minute + 0.2, "HOLD")
         self.move(tid, minute + 0.5, stop, target)
         self.acted(tid, n, minute + 0.5, "HOLD", stop_from=stop_from, stop_to=stop, target_from=target_from, target_to=target, atr=333.3)
-
-    # ------------------------------------------------------------------ paper
-    def paper_open(self, sid=1, coin="BTC", d=1, minute=0.0, entry=50_000.0):
-        key, slot = f"{sid}:{coin}", at(minute).replace(minute=0).isoformat()
-        self.paper["positions"][key] = dict(key=key, sid=sid, name="Trend following", coin=coin, dir=d, side="long" if d > 0 else "short", entry_time=iso(minute),
-                                            entry_price=entry, notional=100.0, sl=49_000.0, tp=52_000.0, entry_key=f"{sid}:{coin}:{d}:{slot}")
-        self.save_paper()
-        return key
-
-    def paper_close(self, key, minute, exit_price, gross, net, reason="signal"):
-        p = self.paper["positions"].pop(key)
-        self.paper["closed"].append(dict(p, exit_time=iso(minute), exit_price=exit_price, reason=reason, gross_pnl=gross, net_pnl=net))
-        self.save_paper()
 
     def database(self, trades):
         """Version 2's permanent copy, as src/live/tradedb.py lays it out."""

@@ -66,7 +66,7 @@ until it is settled. Version 1's code does not have this step.
 
 ## 3. Prices - BUILT
 
-Production public data: strategy signals and the paper book. Demo data: size, stop checks, exits and profit of demo trades. Price tables carry
+Production public data: strategy signals. Demo data: size, stop checks, exits and profit of demo trades. Price tables carry
 the market they came from, and the executor refuses a table marked "production". Both are used together in one place only: no entry when they differ by more than 1%.
 
 The stop **distance** still comes from the production candles of the signal, because that is part of the unchanged entry rule. It is applied to
@@ -158,7 +158,6 @@ position and the fills appear, and what a partly filled stop looks like.
   given to nobody.
 * A trade that vanished from Binance without explanation ends, for funding, at the moment it was first seen gone.
 * Figures Binance does not show are estimated and labelled, or left empty. They are never written as 0.
-* The paper book has no funding.
 
 ## 7. When is a "signal off" real? - BUILT
 
@@ -186,8 +185,6 @@ Only prices from after the entry fill. The bot looks at the stop in three ways:
   whether they came before or after the fill. The next candle counts from its first price.
 * The fill time of a demo trade is the time Binance gives for the last fill, not the moment of our decision. Without a time from Binance it is the
   moment we learned of the fill, which is never too early. The stop price is worked out from the real fill price.
-* Limit: a paper trade has no order on Binance. If its price touches the stop and comes back between two price readings, or while the program is
-  off, in the rest of the entry hour, the paper book does not see it.
 
 ## 9. Close Everything - BUILT as a command, tested on the fake exchange only
 
@@ -593,7 +590,7 @@ from the next hour.
 * A trade that was closed or refused at a limit can never be extended afterwards, also after a restart (`state_v2/hold.jsonl`).
 * The exchange-side stop stays in place the whole time. The stop-loss, signal-off exit, emergency stop, daily loss limit and
   reconciliation do not depend on the advisor and work when it is down.
-* Only the execution book uses this. The paper book keeps the plain 24-hour limit. The mock advisor cannot extend a trade.
+* The mock advisor cannot extend a trade.
 
 ### Failures
 
@@ -887,8 +884,8 @@ longer, and asked whether the rule is worth keeping at all. Two separate switche
 | `V2_HOLD_EXTENSION=true` | `extension_enabled = true` | The 24-hour close stays. 45 minutes before it Claude is asked; a trade it says to keep stays 4 hours at a time, 72 at most, only with at least 2% profit and a confirmed stop at or beyond breakeven with costs. One question per period. |
 
 The two cannot be set together (the bot refuses to start: without a limit there is nothing to extend). Both need nothing else changed:
-stop-loss, emergency stop, daily loss limit, exposure cap and reconciliation are the same. Only the demo book is affected; the paper
-book and the backtest keep `max_hold_hours = 24`, so the paper record is the comparison.
+stop-loss, emergency stop, daily loss limit, exposure cap and reconciliation are the same. Only the demo trades are
+affected; the backtest keeps `max_hold_hours = 24`.
 
 What the holding study (section 16, `results_hold_study/REPORT.md`, six months, no AI, without take-profit) says about them:
 
@@ -1093,7 +1090,7 @@ Tests: `tests/test_s17_take_profit.py`.
 A separate program in `trade_monitor/`, asked for by the owner. It watches, and it reports a trade once, after that trade has closed.
 
 * **No change to the bot.** Version 2's records already hold the whole life of a trade, so no event logging was added. The monitor reads them
-  (`demo_exec/exec_legs.json`, `exec_journal.json`, `triggers.jsonl`, `decisions.jsonl`, `actions.jsonl`, `safety_events.json`, `live_state.json`) and
+  (`demo_exec/exec_legs.json`, `exec_journal.json`, `triggers.jsonl`, `decisions.jsonl`, `actions.jsonl`, `safety_events.json`) and
   imports nothing from `src/`. If one of these files changes its shape, `tests/test_s18_trade_monitor_real_records.py` fails: it runs the real order code
   on the fake exchange and lets the monitor read the result.
 * **No way to interfere.** No exchange client, no Claude client, no keys. In Docker it gets the state folder read-only and has an image of its own.
@@ -1102,8 +1099,24 @@ A separate program in `trade_monitor/`, asked for by the owner. It watches, and 
 * **Exactly one report.** "Sending" is saved before the message goes out. Certainly not arrived: tried again. Perhaps arrived (no answer came back): not
   sent again by itself, listed as "unconfirmed" for a person. Discord offers no key that would make a repeated message harmless.
 * **The figures** are those of section 5 (this trade's own fills, fees and funding), not Binance's position-wide "realized PnL".
-* **Paper trades** are collected and only reported when `TRADE_MONITOR_REPORT` names them. LIVE is prepared and tested, but Version 2 has no live mode.
+* **Demo trades only** (see section 30). LIVE is prepared and tested, but Version 2 has no live mode.
 
 Not tested: a real Discord channel (no webhook was available) and the Docker image on the server.
 
 Tests: `trade_monitor/tests/`, `tests/test_s18_trade_monitor_real_records.py`. Use: `trade_monitor/README.md`.
+
+## 30. Demo trades only: the simulated paper trades are gone (31 December 2026) - BUILT, always on
+
+Until this day the bot kept a second, simulated set of trades beside the demo trades: 1,000 USD per strategy at production prices with estimated costs,
+no orders. The owner wants demo trades only. There is no switch for it.
+
+* **Removed:** the simulated book in `monitor.py`, its lines in the strategy table, its account figures on the dashboard, `reference_capital` and
+  `enter_existing_signals` in `config/v2.toml`, and the PAPER trades of the trade monitor.
+* **Not touched:** the demo executor. It always had a book, prices and records of its own (`demo_exec/`) and took nothing from the simulated one.
+  `book.py` stays: it holds the trading rules, and the demo executor and the dry run each work with a book of their own.
+* **Without demo execution** (no keys, not armed, or `V2_EXECUTION_MODE=off`) there are no trades at all. The dashboard says so and still shows signals.
+* **Old records are kept.** `state_v2/live_state.json` stays on the disk as it was, never read or written again. The rows of old paper trades stay in the trade
+  monitor's own database, not shown and not reported. `TRADE_MONITOR_REPORT=PAPER` is refused.
+* `V2_EXECUTION_MODE=dryrun` still exists. It is off unless it is set: it writes down the orders that would be sent, and nothing else.
+
+Tests: `tests/test_live_monitor.py`, `tests/test_live_dashboard_separation.py`, `trade_monitor/tests/`.

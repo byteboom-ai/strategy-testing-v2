@@ -83,22 +83,21 @@ def test_the_page_shows_the_advisors_status_in_the_header_and_on_the_system_tab(
     assert '"Off"' in labels and '"Mock, records only"' in labels and '"Claude, records only"' in labels and '"Claude, acting"' in labels
 
 
-def test_a_simulated_trade_is_not_given_binance_records_on_the_page():
+def test_the_page_knows_no_simulated_trades():
     page = PAGE.read_text(encoding="utf-8")
-    part = page[page.index('h("h3", null, "Order records")') - 60:page.index('h("h3", null, "Binance records")') + 40]
-    assert 'S.account.source !== "demo" ?' in part and "no order was sent to Binance" in part       # the paper book: no Binance heading at all
-    assert page.count('"Binance records"') == 1 and "PAPER" not in page
+    assert page.count('"Binance records"') == 1 and "paper" not in page.lower() and "simulat" not in page.lower()
+    assert "Demo trading is off: no orders are sent to Binance Demo, so there are no trades" in page
 
 
 # ====================================================================== the results download
 def test_the_results_text_is_titled_after_the_source_it_really_has(tmp_path):
-    paper = rs.to_text([], "Paper book (simulated; costs estimated)", "2026-12-22T10:00:00+00:00")
+    none = rs.to_text([], "none (no orders are sent to Binance Demo)", "2026-12-22T10:00:00+00:00")
     demo = rs.to_text([], "Binance demo account (real fills, real fees)", "2026-12-22T10:00:00+00:00")
-    assert paper.splitlines()[0] == "STRATEGY RESULTS (SIMULATED paper book: no orders were sent to Binance)" and "DEMO account" not in paper.splitlines()[0]
+    assert none.splitlines()[0] == "STRATEGY RESULTS (no demo trading: no orders were sent to Binance)" and "DEMO account" not in none.splitlines()[0]
     assert demo.splitlines()[0] == "STRATEGY RESULTS (Binance DEMO account, virtual funds)"
-    assert rs.to_text([], "something new", "t").splitlines()[0].startswith("STRATEGY RESULTS (SIMULATED")        # unknown is never called real
+    assert rs.to_text([], "something new", "t").splitlines()[0].startswith("STRATEGY RESULTS (no demo trading")   # unknown is never called real
     txt = TestClient(create_app(quiet(tmp_path), run_loop=False)).get("/api/results.txt").text
-    assert txt.splitlines()[0].startswith("STRATEGY RESULTS (SIMULATED") and txt.splitlines()[1] == "Source: Paper book (simulated; costs estimated)"
+    assert txt.splitlines()[0].startswith("STRATEGY RESULTS (no demo trading") and txt.splitlines()[1] == "Source: none (no orders are sent to Binance Demo)"
 
 
 def test_with_real_demo_fills_the_results_text_keeps_its_demo_title(tmp_path):

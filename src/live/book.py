@@ -1,4 +1,4 @@
-"""Paper positions and the trading rules. No exchange, no orders.
+"""The trading rules and the positions they lead to. No exchange, no orders: the demo executor and the dry run each work with a book of their own.
 
 Rules (entries, stop-loss, take-profit and holding times as in the backtest):
   * entry at the first opportunity after a signal candle has closed, at the current price;
@@ -235,7 +235,7 @@ class Book:
         """Open the entries one signal asks for in this step. A signal that is long one coin and short another at the same moment is a
         hedge (Pairs trading): one side without the other is a different, one-directional trade. So when both sides are to be opened in
         the same step, the broker is first asked whether ALL of them can be opened. If one cannot, none is opened, and the same entries
-        are not asked for again in this hour. A broker without an opinion (the paper book, the dry run) changes nothing."""
+        are not asked for again in this hour. A broker without an opinion (the dry run) changes nothing."""
         if not wanted:
             return False
         together = len(wanted) > 1 and not sg.carry and sg.hedge and any(p["dir"] > 0 for p in wanted) and any(p["dir"] < 0 for p in wanted)
@@ -329,7 +329,7 @@ class Book:
             # stop-loss first, then the take-profit (the live price only: the bot cannot sell at a price a candle saw while it was away).
             # stop-loss: Candles also cover the time the app was off, but only those that OPENED at or after the entry fill count: the high
             # and low of the hour in which it filled may be older than the trade. The live price below (and, for a demo trade, the stop order
-            # on the exchange) watches the rest of that hour. Demo trades carry Binance's own fill time, paper trades fill when they are entered.
+            # on the exchange) watches the rest of that hour. Demo trades carry Binance's own fill time; without an exchange the fill is the moment of the entry.
             # A stop that was MOVED (pos["sl_since"]) is judged the same way: only candles that opened at or after the move can have reached
             # the new price. Older candles saw the old stop, and their lows and highs were never tested against the new one.
             if c1h is not None and len(c1h):

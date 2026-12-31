@@ -134,7 +134,7 @@ def test_a_strategy_that_is_long_in_three_coins_is_not_a_pair(tmp_path):
     assert sorted(ex.legs) == ["9:SOL", "9:XRP"] and list(blocked(ex)) == ["BNB"] and "together" not in blocked(ex)["BNB"]
 
 
-def test_the_paper_book_and_a_broker_without_an_opinion_open_a_pair_as_before():
+def test_a_book_without_a_broker_and_a_broker_without_an_opinion_open_a_pair_as_before():
     class Quiet:                                                                                    # like the dry run: it is told, it never answers
         def __init__(self):
             self.seen = []

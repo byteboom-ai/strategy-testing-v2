@@ -92,7 +92,7 @@ def build_management(s, *, execu, guard, rules, startup, say=print) -> dict:
                 hold = out["hold"] = HoldPolicy(s.hold, s.state_dir, normal_limit_hours=ExecConfig().max_hold_hours,
                                                 trades=lambda: trades_from_legs(execu.legs), decider=decider, safety=safety_view, clock_ok=clock_ok)
                 decider.hold_of = hold.facts
-                execu.book.hold_policy = hold                # the execution book only; the paper book keeps the plain 24-hour limit
+                execu.book.hold_policy = hold                # the execution book only
             if s.ai.acts:
                 price_client = DemoClient(s, timeout=3.0)
 
@@ -111,7 +111,7 @@ def build_management(s, *, execu, guard, rules, startup, say=print) -> dict:
                 "there is NO time limit on demo trades (see below)."))
         if not s.hold.time_limit_enabled:
             say(f"NO {ExecConfig().max_hold_hours:g}-hour close on DEMO trades ([hold] time_limit_enabled = false): a trade ends by its stop-loss, its "
-                "strategy's exit signal, or a checked EXIT. The paper record keeps the time limit.")
+                "strategy's exit signal, or a checked EXIT.")
         out["manager"] = Manager(s.manage, s.state_dir, minute_fetcher(quick) if s.manage.minute_candles else None, decider=decider, hold=out["hold"])
     return out
 

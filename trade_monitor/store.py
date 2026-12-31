@@ -1,6 +1,7 @@
 """The monitor's own memory: one SQLite file (data/monitor.db). Nothing of Version 2 is ever opened here.
 
-  trades    every trade seen, by environment (PAPER / DEMO / LIVE) and trade id
+  trades    every trade seen, by environment (DEMO / LIVE) and trade id. Rows marked PAPER are from the simulated trades Version 2 kept until
+            31 December 2026: they stay where they are, and nothing shows or reports them
   records   what Version 2 wrote about it: its opening, orders, Claude questions, answers, actions ... each kept once under its own id
   files     how far each log of Version 2 has been read
   reports   at most ONE row per trade (primary key), with its state:
@@ -19,6 +20,8 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
+
+from .config import ENVIRONMENTS
 
 DB_FILE = "monitor.db"
 APP_ID = 0x544D4F4E                      # "TMON" in the file header: this file belongs to the trade monitor
@@ -148,7 +151,7 @@ class Store:
         return self.db.execute(f"SELECT * FROM reports WHERE status IN ({','.join('?' * len(status))}) ORDER BY exit_ms, trade_id", status).fetchall()
 
     def counts(self) -> dict[str, int]:
-        return {r[0]: r[1] for r in self.db.execute("SELECT status, COUNT(*) FROM reports GROUP BY status")}
+        return {r[0]: r[1] for r in self.db.execute(f"SELECT status, COUNT(*) FROM reports WHERE env IN ({','.join('?' * len(ENVIRONMENTS))}) GROUP BY status", ENVIRONMENTS)}
 
     def claim(self, env: str, trade_id: str) -> bool:
         """pending -> sending, in one step. Only the one who gets True may send."""

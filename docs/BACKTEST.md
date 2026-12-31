@@ -37,7 +37,7 @@ not the manager's strategy.
 
 1. **The rule is expensive for strategies that stay in the market.** Closing and reopening every 24h costs fees
    and slippage. Ask whether 24h should really force a re-entry when the signal is still on.
-   (The demo bot can already run without the 24-hour close: `V2_TIME_LIMIT=false`. The backtest and the paper record keep it.)
+   (The demo bot can already run without the 24-hour close: `V2_TIME_LIMIT=false`. The backtest keeps it.)
    `python scripts/hold_rule_study.py` puts numbers on that question, offline: today's rule against no 24-hour close and against two kinds of
    extension (breakeven only; breakeven and 2% profit), each with and without take-profit. It writes `results_hold_study/REPORT.md` and changes
    nothing: the rule in `src/config.py` is still 4 to 24 hours, and changing it is the manager's decision. The extension rows use a fixed

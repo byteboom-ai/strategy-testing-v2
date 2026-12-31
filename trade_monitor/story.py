@@ -36,16 +36,16 @@ def exit_time(t: dict) -> int | None:
     return to_ms(t.get("exit_ms")) or to_ms(t.get("time") or t.get("exit_time"))
 
 
-def funding_open(env: str, t: dict, funding_until: int | None) -> bool:
+def funding_open(t: dict, funding_until: int | None) -> bool:
     """May a funding payment of this trade still be missing? Binance charges at full hours, so only the last full hour before the exit matters."""
-    if env == "PAPER" or t.get("funding_final"):
+    if t.get("funding_final"):
         return False
     exit_ms, entry = exit_time(t), to_ms(t.get("entry_ms")) or to_ms(t.get("entry_time")) or 0
     hour = exit_ms - exit_ms % HOUR_MS
     return hour + 120_000 > entry and (funding_until is None or funding_until < hour + FUNDING_LATE_MS)
 
 
-def still_missing(env: str, recs: dict, closed_seen_ms: int, funding_until: int | None, now_ms: int) -> str:
+def still_missing(recs: dict, closed_seen_ms: int, funding_until: int | None, now_ms: int) -> str:
     """Why the report must wait a little longer, or "" when the story is complete (or has been waited for long enough)."""
     t, waited = recs["closed"][-1], now_ms - closed_seen_ms
     exit_ms = exit_time(t)
@@ -57,7 +57,7 @@ def still_missing(env: str, recs: dict, closed_seen_ms: int, funding_until: int 
     acted = {r["id"] for r in recs.get("action", [])}
     if waited < ACTION_MS and any(f"{x['trigger']}:R{x['attempt']}" not in acted for x in recs.get("action_start", [])):
         return "an action has no recorded result yet"
-    if waited < FUNDING_MS and funding_open(env, t, funding_until):
+    if waited < FUNDING_MS and funding_open(t, funding_until):
         return "the last funding payment may not be booked yet"
     return ""
 
@@ -163,12 +163,10 @@ def tell(env: str, trade_id: str, recs: dict, notices=(), funding_missing: bool 
     how = " + ".join(CLOSED_BY.get(x.strip(), x.strip()) for x in by.replace(" (found on recovery)", "").split("+") if x.strip() and x.strip() != "unknown")
     s.update(trade_id=trade_id, closed_ms=exit_ms, exit_price=num(t.get("exit_price")), held_ms=None if s["opened_ms"] is None else max(exit_ms - s["opened_ms"], 0),
              reason=REASON.get(code, f"Closed: {one_line(code) or 'reason not recorded'}"), closed_by=how, gross=gross, fees=fees,
-             funding=None if env == "PAPER" else funding, net=net, result=_result(net),
+             funding=funding, net=net, result=_result(net),
              pnl_percent=None if net is None or not s["notional"] else 100 * net / s["notional"],
-             result_from="simulated trade, costs are estimated" if env == "PAPER" else RESULT_FROM.get(t.get("pnl_source"), str(t.get("pnl_source") or "not recorded")))
+             result_from=RESULT_FROM.get(t.get("pnl_source"), str(t.get("pnl_source") or "not recorded")))
     notes = []
-    if env == "PAPER":
-        notes.append("Paper trade: simulated, no order was sent to an exchange.")
     if "recovery" in by:
         notes.append("Binance closed it while the bot was not watching: the closing time is when the bot found it.")
     if funding_missing:
