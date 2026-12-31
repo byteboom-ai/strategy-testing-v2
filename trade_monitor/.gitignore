@@ -1,0 +1,4 @@
+# the monitor's own records and its secret: never commit
+data/
+.env
+!.env.example

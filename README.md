@@ -161,6 +161,11 @@ them and no trade is held past 24 hours. The mock's decisions are never carried 
 never past 72 hours (`[hold]`, `state_v2/hold.jsonl`). **Real Claude has not been called yet; this was tested with a fake provider and a fake exchange
 only.** Details, limits and the step-by-step demo test: `docs/V2_DESIGN.md`, sections 13 and 14.
 
+### Trade monitor: one Discord message per closed trade
+A separate program in the folder [trade_monitor](trade_monitor/README.md). It only reads Version 2's records, collects a trade's whole history in
+silence and sends one Discord report after the trade has closed. It has no exchange keys and no Claude access, and the bot does not notice whether it
+runs. The webhook is the environment variable `DISCORD_WEBHOOK_URL`. Start instructions: `trade_monitor/README.md`.
+
 ## Live monitoring dashboard (monitor mode: no orders)
 
 Real-time Binance **public** market data -> the nine strategies' signals -> paper positions that follow the 4-24h rule -> a

@@ -1087,3 +1087,23 @@ with it against -853 without it (no time limit), and -1,602 against -1,541 with 
 take-profit on, cannot be backtested. So whether this rule earns more is to be read from the demo results.
 
 Tests: `tests/test_s17_take_profit.py`.
+
+## 29. The trade monitor: one Discord report per closed trade (31 December 2026) - BUILT; tested with made-up records and a fake Discord
+
+A separate program in `trade_monitor/`, asked for by the owner. It watches, and it reports a trade once, after that trade has closed.
+
+* **No change to the bot.** Version 2's records already hold the whole life of a trade, so no event logging was added. The monitor reads them
+  (`demo_exec/exec_legs.json`, `exec_journal.json`, `triggers.jsonl`, `decisions.jsonl`, `actions.jsonl`, `safety_events.json`, `live_state.json`) and
+  imports nothing from `src/`. If one of these files changes its shape, `tests/test_s18_trade_monitor_real_records.py` fails: it runs the real order code
+  on the fake exchange and lets the monitor read the result.
+* **No way to interfere.** No exchange client, no Claude client, no keys. In Docker it gets the state folder read-only and has an image of its own.
+  `trades.db` is never opened as a database (that would take a lock); its bytes are read when trades were missed.
+* **Its own memory** is `monitor.db` in its own folder: what was read, up to where, and one report row per trade (primary key: environment and trade id).
+* **Exactly one report.** "Sending" is saved before the message goes out. Certainly not arrived: tried again. Perhaps arrived (no answer came back): not
+  sent again by itself, listed as "unconfirmed" for a person. Discord offers no key that would make a repeated message harmless.
+* **The figures** are those of section 5 (this trade's own fills, fees and funding), not Binance's position-wide "realized PnL".
+* **Paper trades** are collected and only reported when `TRADE_MONITOR_REPORT` names them. LIVE is prepared and tested, but Version 2 has no live mode.
+
+Not tested: a real Discord channel (no webhook was available) and the Docker image on the server.
+
+Tests: `trade_monitor/tests/`, `tests/test_s18_trade_monitor_real_records.py`. Use: `trade_monitor/README.md`.

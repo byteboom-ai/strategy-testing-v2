@@ -9,6 +9,8 @@ state_v2
 reports
 exports
 data/*.csv
+trade_monitor/data
+trade_monitor/.env
 **/__pycache__
 **/*.pyc
 .pytest_cache
