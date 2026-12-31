@@ -370,7 +370,7 @@ def _num_or_none(v) -> float | None:
 
 def parse_exchange_state(position_risk: list, algo_orders: list, open_orders: list) -> dict:
     """Tolerant parse of Binance responses (hedge mode: one row per symbol and positionSide)."""
-    pos = {}
+    pos, unreal, unknown = {}, 0.0, False
     for p in position_risk or []:
         try:
             q = abs(float(p.get("positionAmt", 0)))
@@ -378,10 +378,17 @@ def parse_exchange_state(position_risk: list, algo_orders: list, open_orders: li
             continue
         if q > 0:
             pos[(p.get("symbol"), p.get("positionSide", "BOTH"))] = q
+            if (p.get("marginAsset") or "USDT") == "USDT":       # the open profit or loss of this position, as Binance states it
+                try:
+                    unreal += float(p["unRealizedProfit"])
+                except (KeyError, TypeError, ValueError):
+                    unknown = True
     algo = [dict(clientAlgoId=a.get("clientAlgoId"), symbol=a.get("symbol"), positionSide=a.get("positionSide"), quantity=a.get("quantity"),
                  triggerPrice=a.get("triggerPrice")) for a in algo_orders or []]
     oo = [dict(clientOrderId=o.get("clientOrderId"), symbol=o.get("symbol")) for o in open_orders or []]
-    return dict(positions=pos, algo=algo, open_orders=oo)
+    # unrealized: the open profit and loss of ALL USDT positions together, or None when Binance did not state it for one of them. The balance
+    # answer cannot give this: its figure (crossUnPnl) leaves out every ISOLATED position, and V2 trades isolated.
+    return dict(positions=pos, algo=algo, open_orders=oo, unrealized=None if unknown else unreal)
 
 
 def flatten_plan(ex: dict) -> list[dict]:

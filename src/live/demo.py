@@ -134,6 +134,19 @@ def settle_view(rows: list[dict]) -> dict:
                 unrealized_total=unreal, other_assets=[r for r in rows if r.get("asset") != SETTLE_ASSET])
 
 
+def with_position_pnl(f: dict, unrealized) -> dict:
+    """The futures balance with the open profit and loss of the positions themselves (see parse_exchange_state). Binance's balance answer
+    counts only CROSSED positions in its unrealized figure, so with isolated positions the equity was the wallet alone: open trades were
+    missing from the account value, the total P&L and the daily loss limit. unrealized None (not stated) leaves everything as it was."""
+    if unrealized is None or not f or not f.get("ok"):
+        return f
+    rows = [dict(r, cross_unrealized=r.get("unrealized", 0.0), unrealized=float(unrealized)) if r.get("asset") == SETTLE_ASSET else r
+            for r in f.get("balances") or []]
+    out = dict(f, balances=rows)
+    out.update(settle_view(rows))
+    return out
+
+
 def usdt_numbers(f: dict | None) -> tuple[float, float, float] | None:
     """(equity, available, unrealized) in USDT from a futures state dict, or None when the futures read failed."""
     if not f or not f.get("ok"):
@@ -360,6 +373,8 @@ class DemoAccount:
                 exch = dict(ok=False, error=f"unexpected error ({type(e).__name__})")
         # What the safety checks count as "reachable": the FUTURES balance and, where they are read, positions and orders. The spot account
         # alone says nothing about the account the trades are on.
+        if exch and exch.get("ok"):
+            res["futures"] = with_position_pnl(res["futures"], exch.get("unrealized"))      # equity = wallet + the open P&L of every position
         if res["futures"]["ok"] and (not self.read_exchange or exch["ok"]):
             self._trading_ok = time.time()
         elif res["futures"]["ok"]:

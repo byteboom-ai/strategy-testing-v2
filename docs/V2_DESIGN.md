@@ -973,3 +973,18 @@ history), and the short rules in a rising market.
 **Later the same day: the look of section 22 was taken back.** The owner preferred the look before it (top bar, teal and violet), so the
 page has that look again. What section 22 changed in content stays: the **Signal at entry** column instead of "Confidence", and "no
 limit" where the demo book has no time limit.
+
+## 24. The account value now counts open trades (31 December 2026) - FIXED; tested with a fake exchange, not yet seen on the server
+
+**What was wrong.** After the first night of demo trading the closed trades stood at -6.11 USDT and the open trades at +9.88 USDT, and
+the dashboard said "Total P&L -6.07". The bot took the open profit and loss from Binance's balance answer (`crossUnPnl`). That figure
+counts CROSSED positions only, and Version 2 trades ISOLATED. So equity was the wallet alone, in three places: the account value, the
+total P&L, and the 2% daily loss limit, which did not see an open loss.
+
+**The fix.** The positions answer (`positionRisk`), which the bot reads anyway, states the open profit and loss of every position.
+`parse_exchange_state` adds them up for USDT positions (`unrealized`), and `with_position_pnl` puts that figure in place of
+`crossUnPnl` before equity is worked out. Crossed positions are in the positions answer too, so nothing is counted twice. Where Binance
+does not state the figure for an open position, nothing changes (the old figure is used). No new request is sent to Binance.
+
+**What changes for the owner.** The dashboard total includes open trades. The daily loss limit is stricter than before: an open loss
+now counts toward the 2%, as the design always said ("fraction of futures equity").
