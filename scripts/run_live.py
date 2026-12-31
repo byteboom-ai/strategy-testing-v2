@@ -253,7 +253,7 @@ def main() -> int:
             print(f"{c['name']:24s} {c['status']:14s} {c['detail']}")
         for r in snap["strategies"]:
             print(f"{r['n']:>2} {r['name']:38s} {r['signal']:6s} {r['detail']}")
-        print(f"open trades: {len(snap['open_trades'])}   balance {snap['account']['balance']}   P&L {snap['account']['pnl_total']}")
+        print(snap["account"]["label"])                       # (--once never runs with demo execution on, so there are no trades to list)
         return 0
     import uvicorn
 
