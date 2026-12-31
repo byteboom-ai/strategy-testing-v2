@@ -1004,3 +1004,29 @@ cycle, and the stop order on Binance are unchanged, so a moved stop that is real
 
 **What changes for the owner.** A stop moved by the advisor now only protects the trade; it no longer closes it. Tests:
 `tests/test_s14_moved_stop_candles.py` (the executor test fails without the fix, exactly as on the server).
+
+## 26. The activity log on the dashboard (31 December 2026) - BUILT; display only
+
+**Why.** The owner asked where the result comes from, why trades opened and closed, and how much Claude was used, and wanted to read
+that on the page. The "Signal at entry" column is gone from both tables (the figure stays in a trade's detail panel).
+
+**What it shows.** A new tab, **Activity log**, with three parts:
+
+1. *Where the result comes from*: per strategy, closed trades and open trades side by side, with one sentence that says how many
+   strategies are in profit, what all long and all short trades made, and whether several open trades are the same bet.
+2. *How much Claude was used*: per UTC day, questions sent, what it answered (hold, move stop, exit), answers not used, questions
+   without an answer, triggers that were not asked (question limit or budget), what was really carried out, and the cost.
+3. *The log*: one plain sentence per event, newest first: a trade opened (with the strategy's reason), a trade closed (result and
+   reason), every question to Claude (why it was asked, how the trade stood, its answer, its own reason, and whether the stop was
+   really moved or the trade really closed), entries that were blocked (the same one every hour is one line with a count), orders
+   Binance did not take, and restarts. A line can be selected to open its trade.
+
+The open and closed tables have a **Claude** column in place of "Signal at entry" (for example "2 asked: 1 hold, 1 stop move"), and a
+trade's detail panel tells its story in order ("What happened in this trade").
+
+**How.** `src/live/activity.py` builds the log from records the bot keeps anyway: the dashboard's trade rows, `decisions.jsonl`,
+`triggers.jsonl`, `actions.jsonl`, the order journal and the book's events. It only reads what it is handed: no file, no network, no
+order. The monitor rebuilds it with each snapshot and serves it at `/api/activity` (read-only, like every other address); the page
+fetches it only when `desk.activity_version` changes. If it cannot be built, the last one stays and trading is not affected. The newest
+400 lines are kept on the page. A close that happened right after a stop move and far from the stop (section 25) is described as what it
+was, not as a stop-loss that was reached. Tests: `tests/test_s15_activity_log.py`.

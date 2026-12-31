@@ -73,7 +73,7 @@
   .empty { color:var(--mute); padding:18px 8px; }
   @media (max-width:1100px) { .split, .two, .strat { grid-template-columns:minmax(0,1fr); } }
   @media (max-width:640px) { .wrap, .bar { padding-left:12px; padding-right:12px; } .status { margin-left:0; } .card { padding:12px; } }
-  .sig { display:flex; align-items:center; gap:7px; min-width:78px; } .sig .meter { flex:1; margin:0; } .sig b { font-weight:600; font-size:13.5px; font-variant-numeric:tabular-nums; min-width:24px; text-align:right; }
+  td.say { min-width:300px; max-width:95ch; } .story p { margin:0 0 9px; max-width:80ch; } .story .small { margin-right:6px; }
   .sigbig b { font-weight:600; font-size:24px; font-variant-numeric:tabular-nums; }
 </style>
 </head>
@@ -114,8 +114,13 @@ const REASON = {time:"24h limit", sl:"Stop-loss", signal:"Signal off", protectio
 const why = r => REASON[r] || r || "Unknown";
 const short = n => n.replace(" (cross-sectional momentum)", "");
 const side = s => h("span", "tag", s === "long" ? "Long" : "Short");
-// how strong the strategy's own reading was when the trade opened, 0 to 100 (nothing about past results)
-const sig = t => { const s = t.at_entry && !t.at_entry.error ? t.at_entry.strength : null; return s == null ? h("span", {class:"mute", title:"This strategy has no signal strength, or the reading is not available"}, "n/a") : h("div", {class:"sig", title:"Signal strength when the trade opened: " + s + " of 100"}, h("div", "meter", h("i", {style:"width:" + s + "%"})), h("b", null, s)); };
+// what Claude was asked about this trade and what it answered (counted by the bot from its own decision log)
+const ai = t => { const c = A.claude.by_trade[t.id]; if (!c || !(c.asked + c.skipped)) return h("span", "mute", "not asked");
+  if (!c.asked) return h("div", {title:"A trigger fired, but the question was held back by the daily question limit or the budget."}, h("span", "mute", "not asked"), h("span", "small", c.skipped + " held back"));
+  const did = [c.hold ? c.hold + " hold" : null, c.moved ? c.moved + " stop move" + (c.moved > 1 ? "s" : "") : null, c.exit ? c.exit + " exit" : null, c.unused ? c.unused + " not used" : null, c.failed ? c.failed + " no answer" : null].filter(Boolean).join(", ");
+  return h("div", {title:"Questions sent to Claude about this trade and its answers. The Activity log tab lists every one."}, c.asked + " asked", h("span", "small", did || "no answer yet")); };
+const stamp = iso => new Date(iso).toLocaleString("en-GB", {day:"2-digit", month:"short", hour:"2-digit", minute:"2-digit", second:"2-digit"});
+const TONE = {up:" up", down:" down", warn:" warn"};
 const limit = () => S.account.source === "demo" ? S.demo_max_hold : S.max_hold;      // hours after which a trade is force-closed, or null = no time limit
 const since = (iso, down) => h("span", {"data-t":iso, "data-down":down ? 1 : null}, clock(iso, down));
 function clock(iso, down) { const x = (Date.now() - new Date(iso)) / 36e5; return down ? (x >= 0 ? "due now" : dur(-x)) : dur(x); }
@@ -129,7 +134,8 @@ function card(title, note, ...kids) { return h("div", "card", h("div", "head", h
 
 // ---------- state
 let S = null, H = [], hv = null, sel = {open:null, history:null}, F = {strategy:"", coin:"", result:""}, last = 0, failed = false, drawn = null;
-const TABS = [["open", "Open trades"], ["history", "Trade history"], ["strategies", "Strategies"], ["system", "Orders & system"]];
+let A = {rows:[], total:0, claude:{days:[], by_trade:{}, total:{}}}, av = null, L = {kind:"", strategy:"", coin:""};      // the activity log and its filters
+const TABS = [["open", "Open trades"], ["history", "Trade history"], ["log", "Activity log"], ["strategies", "Strategies"], ["system", "Orders & system"]];
 let tab = TABS.some(t => t[0] === location.hash.slice(1)) ? location.hash.slice(1) : "open";
 const candles = {};
 async function getCandles(coin, tf) {
@@ -211,6 +217,10 @@ function confPart(t) {
       : [h("div", "sigbig", h("b", null, s), " of 100"), h("div", "meter", h("i", {style:"width:" + s + "%"})),
          h("p", "small", "How strong the strategy's own reading was at the moment this trade opened. " + S.desk.strength_rule + " It describes this trade only, not past results.")]);
 }
+function storyPart(t) {
+  const rows = A.rows.filter(r => r.trade === t.id).reverse(); if (!rows.length) return null;
+  return h("section", "part", h("h3", null, "What happened in this trade"), h("div", "story", rows.map(r => h("p", null, h("span", "small", stamp(r.time)), h("span", "tag" + (TONE[r.tone] || ""), r.title), " " + r.text))));
+}
 function rail(t) {
   if (t.sl == null || t.price == null || t.sl === t.entry_price) return null;
   const up = t.side === "long", far = 2 * t.entry_price - t.sl, end = up ? Math.max(far, t.price) : Math.min(far, t.price);      // there is no target: the bar grows with the profit
@@ -226,6 +236,7 @@ function detail(t, open) {
     t.alert ? h("div", "banner err", t.alert) : null,
     open ? null : h("section", "part", h("h3", null, "Why it closed: " + why(t.reason)), h("p", null, t.exit_text), t.note ? h("p", "small", "Record corrected: " + t.note) : null),
     reasonPart(t),
+    storyPart(t),
     h("section", "part", h("h3", null, open ? "How it is going" : "What the price did"), open ? rail(t) : null, box),
     h("section", "part", h("h3", null, "Timing"), facts(open ? [["Opened", when(t.entry_time)], ["Open for", since(t.entry_time)], ["Signal exit allowed", when(t.min_exit)], ["Forced close at", t.max_exit ? when(t.max_exit) : "no time limit"], t.max_exit ? ["Time left", since(t.max_exit, true)] : null]
       : [["Opened", when(t.entry_time)], [t.late ? "Found closed" : "Closed", when(t.exit_time)], [t.late ? "Held, at most" : "Held", dur(t.held_hours)]])),
@@ -246,9 +257,9 @@ function openTab() {
   const T = S.desk.open; if (!T.some(t => t.id === sel.open)) sel.open = T.length ? T[0].id : null;
   const real = S.account.source === "demo", cur = T.find(t => t.id === sel.open);
   const list = card(real ? "REAL open positions" : "Simulated open positions", real ? "Orders on your Binance Demo account (virtual funds). Select one to see why it is open." : "No orders are being sent",
-    table([["Coin"], ["Strategy"], ["P&L", "num"], ["Entry / now", "num"], ["Open for", "num"], ["Closes in", "num"], ["Signal at entry"]], T.map(t => h("tr", pick("open", t.id), cells([
+    table([["Coin"], ["Strategy"], ["P&L", "num"], ["Entry / now", "num"], ["Open for", "num"], ["Closes in", "num"], ["Claude"]], T.map(t => h("tr", pick("open", t.id), cells([
       [h("div", null, h("b", null, t.coin), h("span", "small", t.side === "long" ? "Long" : "Short")), ""], [h("div", null, short(t.strategy), h("span", "small", money(t.notional) + " position"))],
-      [h("div", null, h("b", cls(t.pnl), money(t.pnl, true)), h("span", "small", pct(t.pnl_pct))), "num"], [h("div", null, price(t.entry_price), h("span", "small", price(t.price))), "num"], [since(t.entry_time), "num"], [t.max_exit ? since(t.max_exit, true) : "no limit", "num"], sig(t)]))), "No open trades. The Strategies tab shows what each strategy is waiting for."));
+      [h("div", null, h("b", cls(t.pnl), money(t.pnl, true)), h("span", "small", pct(t.pnl_pct))), "num"], [h("div", null, price(t.entry_price), h("span", "small", price(t.price))), "num"], [since(t.entry_time), "num"], [t.max_exit ? since(t.max_exit, true) : "no limit", "num"], ai(t)]))), "No open trades. The Strategies tab shows what each strategy is waiting for."));
   const by = {}; T.forEach(t => { const x = by[t.coin] || (by[t.coin] = {n:0, v:0, p:0, r:0}); x.n++; x.v += t.notional || 0; x.p += t.pnl || 0; x.r += t.risk || 0; });
   const expo = T.length ? card("Money at work by coin", "Several strategies can hold the same coin, which adds up the risk",
     table([["Coin"], ["Trades", "num"], ["Position value", "num"], ["P&L", "num"], ["Loss if every stop is hit", "num"]], Object.entries(by).sort((a, b) => b[1].v - a[1].v).map(([c, x]) => h("tr", null, cells([h("b", null, c), [x.n, "num"], [money(x.v), "num"], [money(x.p, true), "num " + cls(x.p)], [money(-x.r), "num"]]))))) : null;
@@ -268,9 +279,40 @@ function historyTab() {
   if (pts.length) { pts.unshift({x:Math.min(...asc.map(t => new Date(t.entry_time).getTime())), y:0, tip:"Start   $0.00"}); requestAnimationFrame(() => eq.isConnected && eq.replaceChildren(lineChart(pts, {width:eq.clientWidth, height:200, step:true, zero:true, fmt:v => money(v), label:"Cumulative net P&L of closed trades"}))); } else eq.append(h("div", "empty", "No closed trades yet."));
   const g2 = {}; known.forEach(t => g2[t.strategy] = (g2[t.strategy] || 0) + t.net); const mx = Math.max(1e-9, ...Object.values(g2).map(Math.abs)), neg = Object.values(g2).some(v => v < 0), z = neg ? 50 : 0, k = neg ? 50 : 100;
   const bars = Object.entries(g2).sort((a, b) => b[1] - a[1]).map(([n, v]) => h("div", "hbar", h("div", null, short(n)), h("div", "tr", h("i", {style:`left:${v < 0 ? z - k * -v / mx : z}%;width:${k * Math.abs(v) / mx}%;background:${v < 0 ? "#e5564e" : "#2fb672"}`}), h("u", {style:`left:${z}%`})), h("div", "num", money(v, true))));
-  const list = card("Closed trades", "Newest first. Select one to see why it opened and why it closed. Manual test trades are left out.", table([["Closed"], ["Coin"], ["Strategy"], ["Net P&L", "num"], ["Entry / exit", "num"], ["Held", "num"], ["Closed by"], ["Signal at entry"]], T.map(t => h("tr", pick("history", t.id), cells([
-    [when(t.exit_time), "nw"], [h("div", null, h("b", null, t.coin), h("span", "small", t.side === "long" ? "Long" : "Short"))], short(t.strategy), [h("div", null, h("b", cls(t.net), money(t.net, true)), h("span", "small", pct(t.net_pct))), "num"], [h("div", null, price(t.entry_price), h("span", "small", price(t.exit_price))), "num"], [(t.late ? "\u2264 " : "") + dur(t.held_hours), "num"], why(t.reason), sig(t)]))), "No trades match these filters."));
+  const list = card("Closed trades", "Newest first. Select one to see why it opened and why it closed. Manual test trades are left out.", table([["Closed"], ["Coin"], ["Strategy"], ["Net P&L", "num"], ["Entry / exit", "num"], ["Held", "num"], ["Closed by"], ["Claude"]], T.map(t => h("tr", pick("history", t.id), cells([
+    [when(t.exit_time), "nw"], [h("div", null, h("b", null, t.coin), h("span", "small", t.side === "long" ? "Long" : "Short"))], short(t.strategy), [h("div", null, h("b", cls(t.net), money(t.net, true)), h("span", "small", pct(t.net_pct))), "num"], [h("div", null, price(t.entry_price), h("span", "small", price(t.exit_price))), "num"], [(t.late ? "\u2264 " : "") + dur(t.held_hours), "num"], why(t.reason), ai(t)]))), "No trades match these filters."));
   return h("div", null, filt, stats, h("div", "two", card("Cumulative net P&L", "Closed trades only", eq), card("Net P&L by strategy", null, bars.length ? bars : h("div", "empty", "No closed trades yet."))), h("div", "split", list, h("div", "detail", cur ? detail(cur, false) : null)));
+}
+function goTrade(id) { const k = id.startsWith("open:") ? "open" : "history"; if (k === "history") F = {strategy:"", coin:"", result:""}; sel[k] = id; tab = k; history.replaceState(null, "", "#" + k); nav(); draw(); scrollTo(0, 0); }
+function logTab() {
+  // where the result comes from: every strategy's closed and open trades side by side, so one good open trade cannot hide the others
+  const by = {}, add = (t, open) => { const x = by[t.strategy] || (by[t.strategy] = {cn:0, c:0, on:0, o:0, asked:0}); if (open) { x.on++; x.o += t.pnl || 0; } else if (t.net != null) { x.cn++; x.c += t.net; } const q = A.claude.by_trade[t.id]; if (q) x.asked += q.asked; };
+  H.forEach(t => add(t, false)); S.desk.open.forEach(t => add(t, true));
+  const list = Object.entries(by).map(([n, x]) => ({n, ...x, t:x.c + x.o})).sort((a, b) => b.t - a.t), tot = list.reduce((v, x) => v + x.t, 0), sumOf = k => list.reduce((v, x) => v + x[k], 0);
+  const sideSum = sd => H.filter(t => t.side === sd && t.net != null).reduce((v, t) => v + t.net, 0) + S.desk.open.filter(t => t.side === sd).reduce((v, t) => v + (t.pnl || 0), 0);
+  const bets = {}; S.desk.open.forEach(t => { const x = bets[t.coin + " " + t.side] || (bets[t.coin + " " + t.side] = {n:0, p:0}); x.n++; x.p += t.pnl || 0; });
+  const big = Object.entries(bets).filter(b => b[1].n > 1).sort((a, b) => b[1].n - a[1].n)[0];
+  const say = !list.length ? ["No trades yet."] : [list.filter(x => x.t > 0).length + " of " + list.length + " strategies with trades are in profit and " + list.filter(x => x.t < 0).length + " are in loss.",
+    "All long trades together: " + money(sideSum("long"), true) + ". All short trades together: " + money(sideSum("short"), true) + ".",
+    big ? big[1].n + " open trades are the same bet (" + big[0] + "), together " + money(big[1].p, true) + ": they win or lose together." : null,
+    tot > 0 && list.length > 1 && tot - list[0].t < 0 ? "Without the best one (" + short(list[0].n) + ") the rest together would stand at " + money(tot - list[0].t, true) + "." : null].filter(Boolean);
+  const where = card("Where the result comes from", "Closed and open trades of every strategy. Open P&L moves with the price and is before the exit fee.",
+    h("p", {id:"verdict", style:"margin:0 0 12px"}, say.join(" ")),
+    table([["Strategy"], ["Closed", "num"], ["Closed P&L", "num"], ["Open", "num"], ["Open P&L", "num"], ["Total", "num"], ["Claude asked", "num"]], list.map(x => h("tr", null, cells([h("b", null, short(x.n)), [x.cn, "num"], [x.cn ? money(x.c, true) : "n/a", "num " + cls(x.c)], [x.on, "num"], [x.on ? money(x.o, true) : "n/a", "num " + cls(x.o)], [h("b", null, money(x.t, true)), "num " + cls(x.t)], [x.asked, "num"]])))
+      .concat(list.length > 1 ? [h("tr", null, cells([h("b", null, "All"), [sumOf("cn"), "num"], [money(sumOf("c"), true), "num " + cls(sumOf("c"))], [sumOf("on"), "num"], [money(sumOf("o"), true), "num " + cls(sumOf("o"))], [h("b", null, money(tot, true)), "num " + cls(tot)], [sumOf("asked"), "num"]]))] : []), "No trades yet."));
+  const usd = v => "$" + Number(v || 0).toFixed(2), D = A.claude.days;
+  const use = card("How much Claude was used", "Per day (UTC), from the bot's decision log. Claude is asked only when a trigger fires on an open trade.",
+    table([["Day"], ["Questions sent", "num"], ["Said hold", "num"], ["Said move stop", "num"], ["Said exit", "num"], ["Answer not used", "num"], ["No answer", "num"], ["Trigger, not asked", "num"], ["Carried out", "num"], ["Cost", "num"]],
+      D.map(d => h("tr", null, cells([[new Date(d.day + "T00:00:00Z").toLocaleDateString("en-GB", {day:"2-digit", month:"short", year:"numeric", timeZone:"UTC"}), "nw"], [d.asked, "num"], [d.hold, "num"], [d.moved, "num"], [d.exit, "num"], [d.unused, "num"], [d.failed, "num"], [d.skipped, "num"], [d.done, "num"], [usd(d.cost), "num"]]))), "Claude has not been asked anything yet."),
+    h("p", {class:"small", style:"margin:10px 0 0"}, "Carried out = a stop-loss really moved or a trade really closed on Claude's word. Trigger, not asked = held back by the daily question limit or the budget."));
+  const opt = (k, label, vals) => h("label", "small", label + " ", h("select", {onchange:e => { L[k] = e.target.value; draw(); }}, [["", "All"], ...vals].map(([v, t]) => h("option", {value:v, selected:L[k] === v ? "" : null}, t))));
+  const uniq = f => [...new Set(A.rows.map(f).filter(Boolean))].sort().map(x => [x, x]);
+  const R = A.rows.filter(r => (!L.kind || r.kind === L.kind) && (!L.strategy || r.strategy === L.strategy) && (!L.coin || r.coin === L.coin));
+  const filt = h("div", {class:"filters", style:"margin:0 0 12px"}, opt("kind", "Show", [["trade", "Trades opened and closed"], ["claude", "Claude"], ["system", "Bot and orders"]]), opt("strategy", "Strategy", uniq(r => r.strategy)), opt("coin", "Coin", uniq(r => r.coin)));
+  const log = h("div", {class:"card", id:"logCard"}, h("div", "head", h("h2", null, "Activity log"), h("div", "small", "Newest first, in your computer's time. " + R.length + " shown" + (A.total > A.rows.length ? ", the newest " + A.rows.length + " of " + A.total + " are kept here" : "") + ". Select a line to open its trade.")), filt,
+    table([["Time"], ["What"], ["Trade"], ["What happened"]], R.map(r => h("tr", r.trade ? {class:"pick", tabindex:0, onclick:() => goTrade(r.trade), onkeydown:e => { if (e.key === "Enter") goTrade(r.trade); }} : null, cells([[stamp(r.time), "nw"], [h("span", "tag" + (TONE[r.tone] || ""), r.title), "nw"],
+      [r.coin ? h("div", null, h("b", null, r.coin), r.side ? " " + r.side : "", h("span", "small", r.strategy || "")) : h("span", "mute", "bot"), "nw"], [r.text, "say"]]))), "Nothing has happened yet."));
+  return h("div", null, where, use, log);
 }
 function strategiesTab() {
   const rows = S.results.rows, bt = b => !b || !b.trades ? "no trades" : b.trades + " trades, " + b.win_rate + "% won";
@@ -327,7 +369,7 @@ function nav() { $("nav").replaceChildren(...TABS.map(([k, l]) => h("button", {r
 function draw() {
   if (!S) return;
   const open = [...document.querySelectorAll("main details")].map(d => d.open), y = scrollY, key = tab + (sel[tab] || ""), same = draw.key === key, hgt = $("main").offsetHeight;
-  $("main").style.minHeight = hgt + "px"; $("main").replaceChildren({open:openTab, history:historyTab, strategies:strategiesTab, system:systemTab}[tab]());
+  $("main").style.minHeight = hgt + "px"; $("main").replaceChildren({open:openTab, history:historyTab, log:logTab, strategies:strategiesTab, system:systemTab}[tab]());
   if (same) document.querySelectorAll("main details").forEach((d, i) => d.open = !!open[i]);
   draw.key = tab + (sel[tab] || ""); requestAnimationFrame(() => { $("main").style.minHeight = ""; if (same) scrollTo(0, y); });
 }
@@ -337,6 +379,7 @@ async function tick() {
     if (!s.desk) { $("banner").replaceChildren(h("div", "banner", "The bot is running the previous version. Restart it once to load this dashboard: Ctrl+C in its window, then python scripts/run_live.py")); $("main").replaceChildren(); return; }
     let fresh = drawn !== s.updated || failed;
     if (hv !== s.desk.history_version) { const q = await fetch("/api/history", {cache:"no-store"}); if (q.ok) { H = await q.json(); hv = s.desk.history_version; fresh = true; } }
+    if (s.desk.activity_version != null && av !== s.desk.activity_version) { const q = await fetch("/api/activity", {cache:"no-store"}); if (q.ok) { A = await q.json(); av = s.desk.activity_version; fresh = true; } }
     S = s; last = new Date(s.updated).getTime(); failed = false;
     if (fresh && !document.querySelector("main select:focus") && !document.querySelector(".tip:not([hidden])")) { frame(); nav(); draw(); drawn = s.updated; }
   } catch (e) { failed = true; $("banner").replaceChildren(h("div", "banner err", "Cannot reach the bot. It may be stopped. " + (S ? "The numbers below are from " + when(S.updated) + ". " : "") + "Retrying...")); }

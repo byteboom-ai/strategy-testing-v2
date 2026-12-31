@@ -13,6 +13,7 @@ from ..strategies import variants
 from ..config import ExecConfig
 from ..indicators import atr
 from .book import Book, Signal
+from . import activity as activity_mod
 from . import results as results_mod
 from .desk import Desk
 from .explain import GRADE_RULE, STRENGTH_RULE
@@ -77,6 +78,7 @@ class Monitor:
         self.last_open_rows: list[dict] = []
         self._backtest = None
         self._desk, self._history = Desk(self), []       # per-trade detail for the dashboard (display only)
+        self._activity = activity_mod.build()            # the activity log of the dashboard (display only)
         self._unmanaged = unfinished_trades(settings.state_dir / "demo_exec") if executor is None else []      # open demo trades nobody manages
 
     # ------------------------------------------------------------------ per-strategy results (display only)
@@ -695,14 +697,34 @@ class Monitor:
     def _desk_view(self, now, px) -> dict:
         try:
             self._history = self._desk.history()
-            return dict(open=self._desk.open_trades(now, px if self.executor is None else self._demo_prices()), strategies=self._desk.strategies(), history_count=len(self._history),
-                        history_version=f"{self.feed.version}:{len(self._history)}", grade_rule=GRADE_RULE, strength_rule=STRENGTH_RULE, error="")
+            rows = self._desk.open_trades(now, px if self.executor is None else self._demo_prices())
+            return dict(open=rows, strategies=self._desk.strategies(), history_count=len(self._history),
+                        history_version=f"{self.feed.version}:{len(self._history)}", activity_version=self._activity_version(rows),
+                        grade_rule=GRADE_RULE, strength_rule=STRENGTH_RULE, error="")
         except Exception as e:  # noqa: BLE001   (a display problem must never stop trading)
             log.exception("trade detail failed")
-            return dict(open=[], strategies=[], history_count=0, history_version="", grade_rule=GRADE_RULE, strength_rule=STRENGTH_RULE, error=type(e).__name__)
+            return dict(open=[], strategies=[], history_count=0, history_version="", activity_version=activity_mod.version(self._activity), grade_rule=GRADE_RULE, strength_rule=STRENGTH_RULE, error=type(e).__name__)
 
     def history(self) -> list[dict]:
         return self._history
+
+    def _activity_version(self, open_rows) -> str:
+        """Rebuild the activity log from the records the bot already keeps (activity.py reads only; nothing is sent or written)."""
+        try:
+            e, m = self.executor, self.manager
+            book = e.book if e is not None and hasattr(e, "book") else self.book
+            decider = getattr(m, "decider", None)
+            self._activity = activity_mod.build(
+                open_rows=open_rows, history=self._history, orders=list(getattr(getattr(e, "journal", None), "records", None) or ()),
+                events=list(getattr(book, "events", None) or ()), triggers=dict(getattr(getattr(m, "store", None), "logged", None) or {}),
+                decisions=dict(getattr(getattr(decider, "log", None), "logged", None) or {}),
+                actions=dict(getattr(getattr(self.actor, "log", None), "logged", None) or {}), names={st.id: st.name for st in self.strategies})
+        except Exception:  # noqa: BLE001   (a display problem must never stop trading: the last log that could be built stays)
+            log.exception("activity log failed")
+        return activity_mod.version(self._activity)
+
+    def activity(self) -> dict:
+        return self._activity
 
     def candles(self, coin: str, tf: str) -> list[list]:
         """Closed candles already in memory: [open time ms, open, high, low, close]. Never downloads anything."""

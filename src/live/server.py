@@ -83,6 +83,10 @@ def create_app(monitor: Monitor, run_loop: bool = True, login: tuple[str, str] |
     def history() -> JSONResponse:
         return JSONResponse(monitor.history(), headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/activity")
+    def activity() -> JSONResponse:
+        return JSONResponse(monitor.activity(), headers={"Cache-Control": "no-store"})
+
     @app.get("/api/candles/{coin}/{tf}")
     def candles(coin: str, tf: str) -> JSONResponse:
         return JSONResponse(monitor.candles(coin, tf), headers={"Cache-Control": "no-store"})

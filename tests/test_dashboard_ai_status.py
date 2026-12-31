@@ -107,10 +107,12 @@ def test_with_real_demo_fills_the_results_text_keeps_its_demo_title(tmp_path):
     assert txt.splitlines()[0] == "STRATEGY RESULTS (Binance DEMO account, virtual funds)" and "Binance demo account" in txt.splitlines()[1]
 
 
-def test_the_tables_show_the_signal_strength_of_the_trade_itself_and_no_grade_built_on_the_backtest():
+def test_the_tables_have_no_grade_built_on_the_backtest_and_the_signal_strength_is_in_the_trade_detail_only():
+    """The "Signal at entry" column went (the owner found it distracting): in its place the tables say how Claude was used on the trade."""
     page = PAGE.read_text(encoding="utf-8")
     assert "Confidence" not in page and "conf(" not in page and "grade_rule" not in page and "confidence.facts" not in page
-    assert page.count('["Signal at entry"]') == 2 and page.count("sig(t)]") == 2                       # open trades and closed trades
+    assert "Signal at entry" not in page and "sig(t)" not in page
+    assert page.count('["Claude"]') == 2 and page.count("ai(t)]") == 2                                 # open trades and closed trades
     assert "t.at_entry.strength" in page and "Signal strength when it opened" in page and "not past results" in page
 
 
