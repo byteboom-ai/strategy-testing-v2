@@ -260,16 +260,24 @@ def _orders(records, names_by_text: dict) -> list[dict]:
     return rows
 
 
-def _events(events) -> list[dict]:
-    rows = []
+def _events(events, blocked=()) -> list[dict]:
+    """blocked: "strategy coin:" of every entry the journal already shows as blocked. The book notes the same entry as "not executed" each
+    time; that would say it twice, so those are left out. Any other entry that was not made is one line with a count."""
+    rows, dropped = [], {}
     for e in events or ():
-        when, kind = _ts(e.get("time")), e.get("kind")
+        when, kind, text = _ts(e.get("time")), e.get("kind"), " ".join(str(e.get("text") or "").split())
         if when is None:
             continue
         if kind == "restart":
-            rows.append(_base(when, "system", "Bot started", "The bot started (a restart or a new version): " + _sentence(e.get("text") or ""), ""))
-        elif kind in ("entry_dropped", "pair_one_sided"):
-            rows.append(_base(when, "system", "Entry not made", _sentence(e.get("text") or ""), "warn"))
+            rows.append(_base(when, "system", "Bot started", "The bot started (a restart or a new version): " + _sentence(text), ""))
+        elif kind in ("entry_dropped", "pair_one_sided") and not any(text.startswith(b) for b in blocked):
+            d = dropped.setdefault(text, dict(n=0, first=when, last=when))
+            d["n"], d["first"], d["last"] = d["n"] + 1, min(d["first"], when), max(d["last"], when)
+    for text, d in dropped.items():
+        times = "" if d["n"] == 1 else f" This happened {d['n']} times, first on {d['first'].strftime('%d %b %H:%M')} UTC."
+        row = _base(d["last"], "system", "Entry not made", _sentence(text) + times, "warn")
+        row["repeats"] = d["n"]
+        rows.append(row)
     return rows
 
 
@@ -312,7 +320,8 @@ def build(*, open_rows=(), history=(), orders=(), events=(), triggers=None, deci
         near = end is not None and any(pd.Timedelta(0) <= end - m <= pd.Timedelta(minutes=5) for m in moves.get(f"{t.get('sid')}:{t.get('coin')}", ()))
         rows.append(_closed(t, near))
     by_text = {v: k for k, v in names.items()}
-    rows += _orders(orders, by_text) + _events(events)
+    said = {f"{r.get('strategy')} {r.get('coin')}:" for r in orders or () if r.get("status") == "BLOCKED"}
+    rows += _orders(orders, by_text) + _events(events, said)
     rows = sorted((r for r in rows if r is not None), key=lambda r: pd.Timestamp(r["time"]), reverse=True)
     day_rows = [dict(day=day, **box) for day, box in sorted(days.items(), reverse=True)]
     return dict(rows=rows[:limit], total=len(rows), claude=dict(days=day_rows, by_trade=by_trade, total=total))

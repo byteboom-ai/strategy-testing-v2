@@ -170,6 +170,16 @@ def test_an_order_binance_did_not_take_and_a_restart_are_lines_of_their_own():
     assert out["rows"][1]["text"] == "The bot started (a restart or a new version): state restored: 3 open position(s), 4 closed trade(s)."
 
 
+def test_an_entry_the_journal_shows_as_blocked_is_not_said_a_second_time_by_the_books_own_note():
+    """Seen on the server: BNB was blocked every hour, and the book's "entry was not executed" note made 18 more lines of the same."""
+    orders = [dict(time=iso(T + k * H), strategy=NAMES[9], coin="BNB", kind="entry", status="BLOCKED", reason="BNBUSDT not in armed symbols") for k in range(3)]
+    events = [dict(time=iso(T + k * H), kind="entry_dropped", text=f"{NAMES[9]} BNB: entry was not executed") for k in range(3)]
+    events += [dict(time=iso(T + k * H), kind="entry_dropped", text="Dual momentum SOL: entry was not executed") for k in range(2)]
+    out = build(orders=orders, events=events)
+    assert [(r["title"], r["repeats"]) for r in out["rows"]] == [("Entry blocked", 3), ("Entry not made", 2)]
+    assert out["rows"][1]["text"] == "Dual momentum SOL: entry was not executed. This happened 2 times, first on 30 Dec 12:00 UTC."
+
+
 # ====================================================================== the whole log
 def test_the_log_is_newest_first_is_capped_and_its_version_changes_with_every_new_line():
     trig = trigger()
