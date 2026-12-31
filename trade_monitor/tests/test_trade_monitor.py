@@ -741,7 +741,7 @@ def test_numbers_and_times():
 
 
 # ====================================================================== it can only watch
-CODE = {p.name: p.read_text(encoding="utf-8") for p in FOLDER.glob("*.py")}
+CODE = {p.name: p.read_text(encoding="utf-8") for p in sorted(FOLDER.glob("*.py"))}          # (Linux lists files in any order)
 
 
 def test_it_has_no_way_to_reach_the_bot_the_exchange_or_claude():
