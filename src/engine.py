@@ -19,6 +19,9 @@ How it works
   is only paid to a position that was already open before the settlement instant.
 * `at_limit` is for RESEARCH ONLY (src/hold_study.py) and is off unless a caller passes it. It is asked when a trade reaches
   its time limit and may give the trade more time and a tighter stop. No strategy and no script that produces results/ passes it.
+* `stop_wait_hours` is for RESEARCH ONLY too (src/stop_wait_study.py) and is off unless a caller passes it. After a stop-loss the
+  same coin is not opened again in the same direction until that many hours have passed, counted from the first moment today's
+  rule would open it again (the next candle). 0 hours is today's rule. A signal in the other direction is not held back.
 """
 from __future__ import annotations
 
@@ -82,6 +85,7 @@ def run_engine(
     exec_candles: dict | None = None,
     exec_hours: float | None = None,
     at_limit=None,
+    stop_wait_hours: float | None = None,
 ) -> BacktestResult:
     """`candles`/`targets`/`bar_hours` are on the signal timeframe; `exec_candles`/`exec_hours` on the 1h grid."""
     syms = list(targets.columns)
@@ -125,6 +129,7 @@ def run_engine(
     cash = cfg.initial_capital
     pos: dict[str, dict] = {}
     blocked = {s: 0 for s in syms}
+    waits = {s: (0, -np.inf) for s in syms}            # research only: (direction that was stopped out, hour until which it stays closed)
     trades: list[dict] = []
 
     def exit_trade(s: str, i: int, raw: float, reason: str, slip: bool) -> None:
@@ -165,6 +170,8 @@ def run_engine(
         eq_now = cash + sum(p["dir"] * p["qty"] * (o[s][i] - p["entry"]) for s, p in pos.items())
         for j, s in enumerate(syms):                   # entries at the open
             if s in pos or d[j] == 0 or blocked[s] != 0 or eq_now <= 0 or not valid[s][i]:
+                continue
+            if d[j] == waits[s][0] and th[i] < waits[s][1] - eps:
                 continue
             a = atr_x[s][i]
             if cfg.sl_mode == "atr":
@@ -229,6 +236,8 @@ def run_engine(
                 exit_trade(s, i, out[0], out[1], out[2])
                 again = cfg.reenter_after_time if out[1] == "time" else cfg.reenter_after_sl_tp
                 blocked[s] = 0 if again else dr
+                if stop_wait_hours and out[1] == "sl":
+                    waits[s] = (dr, th[i] + step_h + float(stop_wait_hours))
 
         eq_t.append(idx[i])
         eq_v.append(cash + sum(p["dir"] * p["qty"] * (c[s][i] - p["entry"]) for s, p in pos.items()))

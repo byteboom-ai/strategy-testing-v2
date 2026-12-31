@@ -1030,3 +1030,22 @@ order. The monitor rebuilds it with each snapshot and serves it at `/api/activit
 fetches it only when `desk.activity_version` changes. If it cannot be built, the last one stays and trading is not affected. The newest
 400 lines are kept on the page. A close that happened right after a stop move and far from the stop (section 25) is described as what it
 was, not as a stop-loss that was reached. Tests: `tests/test_s15_activity_log.py`.
+
+## 27. Waiting after a stop-loss: an offline study (31 December 2026) - STUDY ONLY, no rule changed
+
+**The question.** On the demo account Dual momentum was stopped out of a BTC short twice and sold short again an hour later each time.
+Would it be better to wait after a stop-loss before the same trade is opened again?
+
+**What was tried.** `scripts/stop_wait_study.py` (report: `results_stop_wait_study/REPORT.md`) runs the strategies as the demo server
+runs them, on the saved six months to 20 December 2026, with eight rules: today's (again from the next hour), a wait of 4, 12, 24, 48,
+72 or 168 hours, and "not until the signal has changed". The engine has a research-only switch for it (`stop_wait_hours`), off unless
+the study passes it, like `at_limit`.
+
+**What it found (no 24-hour close, 1,000 USDT per strategy).** All strategies together: today -322; wait 4 h +1; 12 h -26; 24 h -179;
+48 h -344; 72 h -101; 7 days -20; until the signal changes +177. The figures do not move steadily with the wait. Trades that today's
+rule opened again within 24 hours after a stop-loss: 196, of which 60 won, together -502; but Dual momentum's eight such trades made
++760, and Dual momentum earns less with every wait (+902 today, +146 with "until the signal changes").
+
+**Decision.** Nothing is changed. It is one falling period; most of the gain comes from long-only strategies trading less while prices
+fell; and the one strategy with a clear profit is hurt by every wait. The question is open until it has been asked of a longer history
+with rising and falling markets. Tests: `tests/test_s16_stop_wait_study.py`.
