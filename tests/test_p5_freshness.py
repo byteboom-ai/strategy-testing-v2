@@ -225,8 +225,8 @@ def test_a_read_that_took_too_long_marks_nothing(tmp_path, takes, fresh, alive, 
     assert not sc.mark_alive(r, 0.0)
 
 
-@pytest.mark.parametrize("answer", [dict(decision="HOLD"), dict(decision="UPDATE_STOP_LOSS", stop_price=96.0), dict(decision="EXIT"), "not json"],
-                         ids=["hold", "unsafe stop", "exit before 4h", "bad json"])
+@pytest.mark.parametrize("answer", [dict(decision="HOLD"), dict(decision="UPDATE_STOP_LOSS", stop_price=96.0), "not json"],
+                         ids=["hold", "unsafe stop", "bad json"])
 def test_an_answer_that_changes_nothing_gets_no_mark_and_hold_or_garbage_not_even_a_read(tmp_path, answer):
     """Phase 6: the stop is read by the side worker as soon as an answer ASKS for a change, before Python has judged it (so the loop
     never waits for Binance). A read for an answer that is then refused is harmless: it is a GET, and no mark comes of it."""
@@ -239,8 +239,7 @@ def test_an_answer_that_changes_nothing_gets_no_mark_and_hold_or_garbage_not_eve
 
 def test_an_accepted_exit_is_checked_the_same_way(tmp_path):
     e = setup5(tmp_path, Scripted(dict(decision="EXIT")))
-    e.trade["fill_time"] = (T1 - 5 * 60 * MIN).isoformat()                    # held 5 hours
-    look(e, T1, 101.2)
+    look(e, T1, 101.2)                                                        # a young trade: an exit is allowed at any age
     (r,) = lines(tmp_path)
     assert r["decision"] == "EXIT" and r["outcome"] == "accepted" and r["actionable"] is True and r["executed"] is False and len(e.rows.calls) == 1
     assert "would close the trade (recorded only, not done)" == r["would_do"]

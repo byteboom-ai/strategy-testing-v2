@@ -14,7 +14,7 @@ TRG = "E-1-BTC-L-26122210-V2:T1"
 def ctx(d=1, **kw):
     """A long at 100 with its confirmed stop at 97 and the price at 102 (short: mirrored). Six hours old. Tick 0.1."""
     base = dict(trigger=TRG, direction=d, sent_at=1000.0, now=1001.0, trade_open=True, stop_at_request=100 - 3 * d, stop_now=100 - 3 * d,
-                price_now=100 + 2 * d, hours_held=6.0, tick=Decimal("0.1"), min_hold_hours=4.0, max_age=60.0, min_gap=0.002, max_reason=300)
+                price_now=100 + 2 * d, tick=Decimal("0.1"), max_age=60.0, min_gap=0.002, max_reason=300)
     base.update(kw)
     return base
 
@@ -117,11 +117,10 @@ def test_a_closed_trade_or_a_changed_stop_makes_the_answer_old(d):
 
 # ====================================================================== EXIT
 @SIDES
-def test_exit_by_judgement_only_after_four_hours(d):
-    assert "4 hours" in rejected(ans("EXIT"), "exit_too_early", d, hours_held=3.999)["why"]
-    assert verdict(ans("EXIT"), d, hours_held=4.0)["accepted"]
-    rejected(ans("EXIT"), "exit_too_early", d, hours_held=float("nan"))
-    assert verdict(ans("UPDATE_STOP_LOSS", stop_price=100.0), d, hours_held=0.1)["accepted"]             # tightening the stop is allowed at any time
+def test_exit_by_judgement_is_allowed_whatever_the_age_of_the_trade(d):
+    """The 4-hour minimum is a rule for the strategies' own exit signals (ExecConfig.min_hold_hours). The check does not even ask for the age.
+    Carried out minutes after the fill: tests/test_p6_actions.py."""
+    assert verdict(ans("EXIT"), d)["accepted"]
 
 
 # ====================================================================== UPDATE_STOP_LOSS

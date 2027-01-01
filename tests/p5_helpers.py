@@ -72,7 +72,7 @@ def setup5(tmp_path, advisor=None, clock=None, rows="match", safety="ok", fundin
     e.rows = Rows([stop_row(e.trade)] if rows == "match" else rows, e.clock)
     e.state = dict(halted=False, block="")
     e.funding = dict(checked_until=T1.timestamp() * 1000, error=None)
-    e.layer = ad.DecisionLayer(e.cfg, tmp_path / "state", advisor or ad.MockAdvisor(e.cfg), lambda coin: Decimal("0.1"), 4.0, clock=e.clock, timer=e.clock,
+    e.layer = ad.DecisionLayer(e.cfg, tmp_path / "state", advisor or ad.MockAdvisor(e.cfg), lambda coin: Decimal("0.1"), clock=e.clock, timer=e.clock,
                                reader=None if rows is None else sc.StopReader(e.rows, clock=e.clock, timer=e.clock),
                                safety=(lambda: dict(e.state)) if safety == "ok" else safety, exit_fee_rate=fee,
                                funding_state=(lambda: dict(e.funding)) if funding == "ok" else funding)

@@ -96,13 +96,12 @@ class ClockWatch:
 
 
 class Actor:
-    def __init__(self, cfg: AIConfig, folder: Path, executor, decider, *, safety, clock_watch, price_of, min_hold_hours: float,
-                 armed=None, timer=time.monotonic):
+    def __init__(self, cfg: AIConfig, folder: Path, executor, decider, *, safety, clock_watch, price_of, armed=None, timer=time.monotonic):
         """executor: DemoExecutor. decider: advisor.DecisionLayer. safety(): dict(halted, block) of this moment (block covers the start-up
         check and a clean, RECENT reconciliation). clock_watch: ClockWatch. price_of(symbol): the demo mark price read NOW, or None.
         armed(): is execution armed right now."""
         self.cfg, self.ex, self.decider, self.safety, self.cw, self.price_of = cfg, executor, decider, safety, clock_watch, price_of
-        self.min_hold_hours, self.armed, self.timer = float(min_hold_hours), armed, timer
+        self.armed, self.timer = armed, timer
         self.log = Log(Path(folder) / ACTION_FILE, Path(folder) / ACTION_DAMAGED_FILE)
         self.notes, self.last, self.error = list(self.log.notes), None, ""
         for r in [r for r in self.log.logged.values() if r.get("kind") == "action_start"]:
@@ -261,9 +260,6 @@ class Actor:
         facts["price"] = checks["price"] = price
         d = t["dir"]
         if rec["decision"] == dc.EXIT:
-            held = (now - pd.Timestamp(t["fill_time"])).total_seconds() / 3600
-            if not held >= self.min_hold_hours:
-                return no("exit_too_early", f"the trade is {held:.2f} hours old; an exit by judgement needs {self.min_hold_hours:g}")
             p = self.ex.book.positions.get(t["key"])
             if p is None or not self.ex._is_book_position(t["key"], t["id"]):
                 return no("no_book_position", "the execution book holds no position for this trade")

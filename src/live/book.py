@@ -9,7 +9,9 @@ Rules (entries, stop-loss, take-profit and holding times as in the backtest):
     (missing, old or damaged data is never read as "signal off", see _signal_off);
   * whatever is still open after 24h is closed. (Phase 6, execution book only: a `hold_policy` may let a trade stay past that,
     one period at a time; see extension.py. Without one, or when it is unsure, the trade is closed as always);
-  * after a time / stop-loss exit the same signal may open a new trade from the NEXT hour on.
+  * after a time / stop-loss exit the same signal may open a new trade from the NEXT hour on;
+  * after an exit decided by Claude (reason "ai") the strategy must first have a candle that closed AFTER the exit. On the same candle it would
+    only repeat the signal Claude has just judged, and the trade would be back within the hour for another round of fees.
 
 Safety:
   * at most ONE position per (strategy, coin);
@@ -161,7 +163,7 @@ class Book:
 
     def close_by_decision(self, key: str, now: pd.Timestamp, price: float | None, reason: str) -> bool:
         """Close ONE position because a checked decision says so (Phase 6: an EXIT decision that Python checked, reason "ai"). The same path as every other
-        exit: the broker is told and sells that trade's own quantity. Re-entry follows the rule for stop-loss and time exits."""
+        exit: the broker is told and sells that trade's own quantity. Re-entry waits for the strategy's next candle (waits_after_ai_exit)."""
         if key not in self.positions or self._is_frozen(self.positions[key]):
             return False
         self._close(key, pd.Timestamp(now), float(price) if price is not None else None, reason)
@@ -260,6 +262,12 @@ class Book:
             self._notify("on_one_sided", opened, failed, now)
         return True
 
+    def waits_after_ai_exit(self, key: str, candle_closed: pd.Timestamp) -> bool:
+        """True while this trade's last exit was Claude's and the strategy's newest candle (closed at `candle_closed`) is not newer than it.
+        Read from the saved closed trades, so a restart does not forget it."""
+        last = next((r for r in reversed(self.closed) if r["key"] == key), None)
+        return last is not None and last["reason"] == "ai" and candle_closed <= _ts(last["exit_time"])
+
     def _step_leg(self, now, sg: Signal, coin: str, w: float, price, c1h, prices_ok: bool) -> tuple[bool, dict | None]:
         """-> (did something change, the entry this coin asks for or None). The entry is opened by _enter, not here."""
         key = f"{sg.sid}:{coin}"
@@ -279,6 +287,8 @@ class Book:
         slot = _iso(now.floor("1h"))
         if not exited_by_signal and self.last_exit_slot.get(key) == slot:
             return changed, None                             # re-entry only from the next hour on
+        if self.waits_after_ai_exit(key, sg.signal_time + pd.Timedelta(hours=_tf_hours(sg.timeframe))):
+            return changed, None
         if not self.enter_existing and self.started_at \
                 and sg.signal_time + pd.Timedelta(hours=_tf_hours(sg.timeframe)) < _ts(self.started_at):
             return changed, None                             # only signals that appeared after the app started may open trades

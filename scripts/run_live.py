@@ -76,7 +76,7 @@ def build_management(s, *, execu, guard, rules, startup, say=print) -> dict:
                 return dict(halted=guard is None or guard.halted() is not None, block=block, reconcile_age=age)
 
             decider = DecisionLayer(s.ai, s.state_dir, advisor, lambda coin: getattr(rules.get(f"{coin}USDT"), "tick", None),
-                                    ExecConfig().min_hold_hours, reader=reader, safety=safety_view, exit_fee_rate=ExecConfig().fee_rate,
+                                    reader=reader, safety=safety_view, exit_fee_rate=ExecConfig().fee_rate,
                                     funding_state=lambda: dict(checked_until=execu.funding.get("checked_until"), error=execu.funding.get("error")))
             watch = out["watch"] = ClockWatch(DemoClient(s, timeout=3.0))   # this machine's clock against Binance's, on its own thread
             watch.sample()
@@ -100,7 +100,7 @@ def build_management(s, *, execu, guard, rules, startup, say=print) -> dict:
                     return float(price_client.public("futures", "/fapi/v1/premiumIndex", {"symbol": symbol})["markPrice"])
 
                 out["actor"] = Actor(s.ai, s.state_dir, execu, decider, safety=safety_view, clock_watch=watch, price_of=price_of,
-                                     min_hold_hours=ExecConfig().min_hold_hours, armed=lambda: load_arm(s.state_dir) is not None)
+                                     armed=lambda: load_arm(s.state_dir) is not None)
             who = (f"REAL Claude ({s.ai.model}, {advisor.credential} from the environment, at {advisor.address})" if s.ai.mode == "real"
                    else "The MOCK advisor (fixed test rules, NOT Claude)")
             say(f"{who} is ON. Daily budget {s.ai.daily_budget_usd:g} USD, at most {s.ai.max_calls_per_trade_per_day} questions per trade per day.")

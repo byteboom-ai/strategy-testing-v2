@@ -84,7 +84,7 @@ def test_the_stop_never_moves_backwards_whatever_is_asked(tmp_path):
                                           (dict(decision="UPDATE_STOP_LOSS", stop_price=44500.0), "below_breakeven"),
                                           (dict(decision="UPDATE_STOP_LOSS", stop_price=45480.0), "stop_too_close"),
                                           (dict(decision="UPDATE_STOP_LOSS", stop_price=46000.0), "stop_too_close"),
-                                          (dict(decision="EXIT"), "exit_too_early"), ("close everything now", "bad_json")])
+                                          ("close everything now", "bad_json")])
 def test_an_invalid_decision_changes_nothing(tmp_path, answer, code):
     w = world6(tmp_path, answer)
     n = len(w.writes())
@@ -103,6 +103,15 @@ def test_exit_after_four_hours_closes_that_trade_through_the_existing_exit_path(
     assert stops(w) == {} and w.fx.positions.get(("BTCUSDT", "LONG"), 0) == 0 and "1:BTC" not in w.ex.book.positions
     (t,) = w.ex.trades
     assert t["key"] == "1:BTC" and t["reason"] == "ai" and not w.guard.halted()
+
+
+def test_exit_of_a_young_trade_is_carried_out_at_once(tmp_path):
+    w = world6(tmp_path, dict(decision="EXIT"))
+    n = len(w.writes())
+    go(w, price=45500.0)                                                                   # minutes after the fill, not hours
+    (a,), (t,) = actions(tmp_path), w.ex.trades
+    assert a["done"] is True and a["result"] == "closed" and sent_since(w, n) == [("DELETE", ALGO), ("POST", ORDER)]
+    assert t["key"] == "1:BTC" and t["reason"] == "ai" and t["hold_hours"] < 1 and stops(w) == {}
 
 
 def test_exit_closes_only_the_intended_trade_on_a_shared_position(tmp_path):
@@ -291,10 +300,10 @@ def test_when_the_cancel_does_not_happen_the_old_stop_simply_stays(tmp_path):
 def restart(w, tmp_path):
     """A new program on the same folder: a new decision layer and a new actor. Nothing in memory survives."""
     cfg = w.cfg
-    layer = ad.DecisionLayer(cfg, tmp_path / "state", Said(), w.layer.tick_of, 4.0, reader=w.layer.reader, exit_fee_rate=0.0005,
+    layer = ad.DecisionLayer(cfg, tmp_path / "state", Said(), w.layer.tick_of, reader=w.layer.reader, exit_fee_rate=0.0005,
                              safety=lambda: w.safety(), funding_state=w.layer.funding_state)
     actor = act.Actor(cfg, tmp_path / "state", w.ex, layer, safety=lambda: w.safety(), clock_watch=w.watch, price_of=lambda s: w.client.price,
-                      min_hold_hours=4.0, armed=lambda: True)
+                      armed=lambda: True)
     return layer, actor
 
 

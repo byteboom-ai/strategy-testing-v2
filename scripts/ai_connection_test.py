@@ -50,7 +50,7 @@ def example(cfg) -> dict:
                             roc=1.71, relative_volume=1.18),
             recent_candles=candles, label="INVENTED EXAMPLE for a connection test. This is not a real trade", rebuilt=False),
         estimate=dict(profit_before_costs_usd=4.05, estimated_costs_usd=0.24, profit_after_costs_usd=3.81, ai_cost_so_far_usd=0.0),
-        rules=dict(min_hold_hours=4.0, exit_allowed_now=True, current_confirmed_stop=STOP, price_step=TICK, min_gap_from_price=cfg.min_stop_gap,
+        rules=dict(exit_allowed_now=True, current_confirmed_stop=STOP, price_step=TICK, min_gap_from_price=cfg.min_stop_gap,
                    stop_must_clear_breakeven=bool(cfg.stop_must_clear_breakeven), breakeven_with_costs=BREAKEVEN, breakeven_unknown_because=None,
                    max_reason_chars=cfg.max_reason_chars, python_acts_on_accepted_decisions=False),
         hold=None, history=[])
@@ -79,7 +79,7 @@ def judge(cfg, text: str, took: float) -> dict:
     """The answer, put through the bot's own checks against the invented trade."""
     now = time.time()
     v = dc.check(text, trigger=TRIGGER, direction=1, sent_at=now - took, now=now, trade_open=True, stop_at_request=STOP, stop_now=STOP, price_now=PRICE,
-                 hours_held=HOURS, tick=Decimal(TICK), min_hold_hours=4.0, max_age=float(cfg.max_answer_age_seconds), min_gap=float(cfg.min_stop_gap),
+                 tick=Decimal(TICK), max_age=float(cfg.max_answer_age_seconds), min_gap=float(cfg.min_stop_gap),
                  max_reason=int(cfg.max_reason_chars), elapsed=took)
     if v["decision"] == dc.UPDATE:                                     # as advisor.py does: Claude gives a signal, the bot calculates the prices
         v.update(accepted=False, code="names_a_price", why="Claude gives a signal only (HOLD or EXIT); the bot calculates the prices itself")

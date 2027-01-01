@@ -327,7 +327,6 @@ entry and exit fees and the other trading costs.
 | Decision | not one of the three words |
 | Contradiction | HOLD or EXIT with a stop price; UPDATE_STOP_LOSS without one; a field given twice |
 | Old answer | for another trigger; older than 60 seconds; the trade closed, or its confirmed stop changed, since the question |
-| EXIT | the trade is younger than 4 hours |
 | Stop price | not a positive finite number; not on the exchange's price grid (it is rejected, never rounded) |
 | Stop direction | not strictly better than the stop confirmed on Binance (long: higher, short: lower) |
 | Stop distance | closer to the current demo price than `min_stop_gap` (0.2%), or on the wrong side of it |
@@ -555,7 +554,7 @@ the two are never swapped, and real mode never falls back to the mock.
 Before anything is sent, at that moment: execution on and armed; trading not halted; start-up check passed; reconciliation clean
 and recent; clock compared and close; the mark alive; the trade still open with the same quantity and the same confirmed stop;
 a price read now. For a stop: on the grid, better than the current stop, far enough from the price, at or beyond breakeven with
-costs. For an exit: at least 4 hours since the fill, and the execution book still holds the trade.
+costs. For an exit: the execution book still holds the trade. (Until 1 January 2027 it also had to be 4 hours old; see section 31.)
 
 Then, and only then: `executor.replace_stop` (section 4, unchanged, with its own failure handling: if the new stop cannot be
 placed, the executor closes that trade rather than leave it unprotected) or the execution book closes that one trade (the
@@ -566,8 +565,8 @@ Records: `state_v2/actions.jsonl`. "About to act" is written before acting and t
 most once. A decision from before a restart is never carried out. An action interrupted by a restart is recorded as
 interrupted and is not done again; an unfinished stop replacement is finished by the executor's own start-up recovery.
 
-An exit by the advisor (`ai`) follows the same re-entry rule as a stop-loss or time exit: the same signal may open a new trade
-from the next hour.
+After an exit by the advisor (`ai`) the same signal may open a new trade only once the strategy has a candle that closed after the
+exit (section 31). After a stop-loss or time exit it may from the next hour.
 
 ### Holding past 24 hours (`src/live/extension.py`, `[hold]` in config)
 
@@ -1063,7 +1062,7 @@ advisor above) that Claude names the new stop price itself.
 | A trade opens | Stop-loss 1.5 x ATR and take-profit 3 x ATR of the strategy's own candles, both counted from the real fill price |
 | A trigger fires | Claude is asked, with the full picture, and answers **HOLD** or **EXIT** |
 | HOLD | The bot counts both distances again from the current price, with the newest ATR. Each price moves only if that is better for the trade |
-| EXIT | The bot closes the trade (not before the 4-hour minimum, as before) |
+| EXIT | The bot closes the trade, at any age (section 31) |
 | Three quarters of the way to the take-profit are covered | New trigger `near_target`: Claude is asked before the take-profit is reached |
 | The take-profit is reached | The bot closes the trade at the market, without asking |
 
@@ -1125,3 +1124,34 @@ no orders. The owner wants demo trades only. There is no switch for it.
 * `V2_EXECUTION_MODE=dryrun` still exists. It is off unless it is set: it writes down the orders that would be sent, and nothing else.
 
 Tests: `tests/test_live_monitor.py`, `tests/test_live_dashboard_separation.py`, `trade_monitor/tests/`.
+
+## 31. Claude can close a trade at any time (1 January 2027) - BUILT, always on; tested with a fake exchange only
+
+**Why.** From 30 December to 1 January Claude answered 51 questions on the demo server and never once said EXIT. Three things stood in the way:
+
+| What | Before | Now |
+|---|---|---|
+| Age of the trade | An EXIT in the first 4 hours was refused, and the question said so. 25 of the 48 HOLDs were given in that time | EXIT is allowed at any age |
+| After an EXIT | The same signal opened the trade again at the next full hour, with new fees | It waits until the strategy has a candle that closed after the exit: up to 4 hours or 1 day, depending on the strategy |
+| The instructions | Leaned to HOLD. "The strategy still wants it" and "the stop caps the loss" were given as reasons | HOLD is not the default. Two clear signs of a turn mean EXIT for strategies on 4-hour candles; strategies on daily candles and trades with a stop past breakeven get more room |
+
+The 4-hour minimum for the strategies' own exit signals (`ExecConfig.min_hold_hours`, the manager's rule) is unchanged. So are the stop-loss, the
+take-profit, the 24-hour limit and the re-entry after a stop-loss.
+
+**What was measured.** The live rules were run over the saved candles (25 June to 21 December 2026). At moments where the bot would have asked, the real
+model got the question with the new instructions. The figure is what closing was worth against holding over the next 72 hours, with costs, in percent
+of the position:
+
+| Instructions | Moments | EXIT | Worth where it said EXIT |
+|---|---|---|---|
+| First draft ("close on two signs", all strategies) | 170 | 56 (33%) | +0.04 (+-0.37). Falling months +0.21, calm months -0.36 |
+| As shipped, on 140 moments not used before | 140 | 33 (24%) | +0.09 (+-0.20). Falling months +0.16, calm months -0.07 |
+
+Over all 140 moments: always HOLD -0.354%, following Claude -0.333%. **That difference is far smaller than its uncertainty.** The change lets Claude
+close and did no measurable harm; it is not shown to earn more. Closing at every one of the 3,030 moments would have lost 0.05% to 0.10% on average, because a few
+large winners pay for the many small losses.
+
+**Limits.** One question per moment was replayed, not a whole trade with all its questions. The model may have seen news of those months in its training. Production
+candles stand in for demo prices.
+
+Tests: `tests/test_live_book.py` (the wait), `tests/test_p6_actions.py` (a young trade is closed), `tests/test_p6_real_advisor.py`.

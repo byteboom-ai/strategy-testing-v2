@@ -93,7 +93,7 @@ class MockAdvisor:
             if d * (float(target) - float(stop)) > 0:
                 return dict(out, decision=dc.UPDATE, stop_price=float(target), reason=f"mock rule: profit milestone {max(reached)} reached")
         weak = [k for k in kinds if k in ("sharp_pullback", "momentum_weakening")]
-        if weak and (seen.get("profit") or 0) > 0 and (pos.get("hours_held") or 0) >= q["min_hold_hours"]:
+        if weak and (seen.get("profit") or 0) > 0 and (pos.get("hours_held") or 0) >= 4:
             return dict(out, decision=dc.EXIT, reason=f"mock rule: {weak[0].replace('_', ' ')} while in profit")
         return out
 
@@ -124,7 +124,7 @@ def _work(advisor, request: dict, box: dict, done: threading.Event, timer, t0: f
 
 
 class DecisionLayer:
-    def __init__(self, cfg: AIConfig, folder: Path, advisor, tick_of, min_hold_hours: float, clock=time.time, timer=time.monotonic, *,
+    def __init__(self, cfg: AIConfig, folder: Path, advisor, tick_of, clock=time.time, timer=time.monotonic, *,
                  reader=None, safety=None, exit_fee_rate=None, funding_state=None):
         """reader: stop_check.StopReader or None (then nothing is ever actionable). safety(): dict(halted, block) of this moment, or None.
         exit_fee_rate: the estimated fee rate of a closing order. funding_state(): dict(checked_until (ms), error) of the bot's funding
@@ -134,7 +134,7 @@ class DecisionLayer:
         if getattr(advisor, "name", None) != cfg.mode:
             raise ValueError(f"the config says [ai] mode = {cfg.mode!r} but the advisor is {getattr(advisor, 'name', None)!r}: "
                              "the mock and the real advisor are never swapped")
-        self.cfg, self.advisor, self.tick_of, self.min_hold_hours = cfg, advisor, tick_of, float(min_hold_hours)
+        self.cfg, self.advisor, self.tick_of = cfg, advisor, tick_of
         self.clock, self.timer = clock, timer
         self.reader, self.safety, self.exit_fee_rate, self.funding_state = reader, safety, exit_fee_rate, funding_state
         self.log = Log(Path(folder) / DECISION_FILE, Path(folder) / DECISION_DAMAGED_FILE)
@@ -328,7 +328,7 @@ class DecisionLayer:
                     actionable=False, actionable_code="", actionable_why="", stop_seen=None, valid_until=None, valid_until_wall=None,
                     would_do="nothing: the confirmed stop stays as it is")
 
-    def submit(self, *, trigger: str, attempt: int, trade: dict, reasons: list, picture: dict, now, stop, price, hours_held: float) -> dict | None:
+    def submit(self, *, trigger: str, attempt: int, trade: dict, reasons: list, picture: dict, now, stop, price) -> dict | None:
         """Hand one question to the side worker. Returns the decision record when this attempt is already settled (recorded earlier, or
         refused for the budget); None when the question is now with the advisor, or was held back (see `deferred`; it stays owed)."""
         did, when = f"{trigger}:D{attempt}", _iso(now)
@@ -367,14 +367,17 @@ class DecisionLayer:
                 hold = self.hold_of(trade, reasons, now)
             except Exception:  # noqa: BLE001   (the question goes out without the holding-time facts; an extension then cannot be granted)
                 hold = None
-        rules = dict(min_hold_hours=self.min_hold_hours, exit_allowed_now=bool(hours_held >= self.min_hold_hours), current_confirmed_stop=stop,
+        tf = ((picture.get("context") or {}).get("strategy") or {}).get("timeframe")
+        candle = f"{tf} candle" if tf else "candle"
+        rules = dict(exit_allowed_now=True, current_confirmed_stop=stop,         # at any age of the trade. After an exit: Book.waits_after_ai_exit
+                     after_an_exit=f"this trade can be opened again at the strategy's next {candle}, if the strategy still wants it then",
                      current_take_profit=trade.get("tp"),
                      price_step=None if tick is None else str(tick), min_gap_from_price=self.cfg.min_stop_gap,
                      stop_must_clear_breakeven=self._breakeven_rule(), breakeven_with_costs=be.get("price") if be.get("ok") else None,
                      breakeven_unknown_because=None if be.get("ok") else be.get("why"), max_reason_chars=self.cfg.max_reason_chars,
                      python_acts_on_accepted_decisions=bool(self.cfg.acts))
         request = dict(trigger=trigger, attempt=attempt, trade=trade["id"], sent_at=when, reasons=reasons, picture=picture, stop=stop,
-                       tick=None if tick is None else str(tick), min_hold_hours=self.min_hold_hours, breakeven=be, answer_format=dc.FORMAT,
+                       tick=None if tick is None else str(tick), breakeven=be, answer_format=dc.FORMAT,
                        rules=rules, estimate=self._money(trade, price), history=self.history_of(trade["id"]), hold=hold)
         request = json.loads(json.dumps(request, default=str))                 # a copy of its own: the worker shares nothing with the loop
         reserve = self._reserve(request)
@@ -400,7 +403,7 @@ class DecisionLayer:
             fl.done.wait(self.cfg.inline_wait_seconds)          # a quick answer is taken in this cycle; never longer than this
         return None
 
-    def collect(self, trigger: str, *, now, trade: dict | None, trade_open: bool, stop_now, price_now, hours_held: float) -> dict | None:
+    def collect(self, trigger: str, *, now, trade: dict | None, trade_open: bool, stop_now, price_now) -> dict | None:
         """Look for the answer to a question that is with the advisor. None = still waiting (inside the time limit). Otherwise the
         result is WRITTEN FIRST and then returned. `trade` is the trade as it is NOW (None = it is gone); `stop_now` its confirmed stop."""
         fl = self.flights.get(trigger)
@@ -454,8 +457,8 @@ class DecisionLayer:
             return self._settle(trigger, rec)
         subject = trade if trade is not None else fl.trade
         v = dc.check(text, trigger=trigger, direction=subject["dir"], sent_at=fl.sent, now=self.clock(), trade_open=bool(trade_open and trade is not None),
-                     stop_at_request=fl.stop, stop_now=stop_now, price_now=price_now, hours_held=hours_held, tick=fl.tick,
-                     min_hold_hours=self.min_hold_hours, max_age=self.cfg.max_answer_age_seconds, min_gap=self.cfg.min_stop_gap,
+                     stop_at_request=fl.stop, stop_now=stop_now, price_now=price_now, tick=fl.tick,
+                     max_age=self.cfg.max_answer_age_seconds, min_gap=self.cfg.min_stop_gap,
                      max_reason=self.cfg.max_reason_chars, elapsed=self.timer() - fl.t0)
         if v["decision"] == dc.UPDATE and getattr(self.advisor, "signal_only", False):
             v.update(accepted=False, code="names_a_price", why="Claude gives a signal only (HOLD or EXIT); the bot calculates the prices itself")
@@ -523,17 +526,16 @@ class DecisionLayer:
         self.flights.pop(trigger, None)
         return out
 
-    def evaluate(self, *, trigger: str, attempt: int, trade: dict, reasons: list, picture: dict, now, stop, price, hours_held: float, recheck=None):
+    def evaluate(self, *, trigger: str, attempt: int, trade: dict, reasons: list, picture: dict, now, stop, price, recheck=None):
         """Hand over one question and take its answer if it is there within `inline_wait_seconds`. `stop` is the stop confirmed on Binance
         right now (None = none), `price` the current demo price (None = not known). `recheck()` may give (trade still open, confirmed stop,
         demo price) as they are when the answer has arrived. Returns the decision record, or None when the answer is still awaited or the
         question was held back. Whatever the outcome, the caller does NOTHING to the trade with it."""
-        rec = self.submit(trigger=trigger, attempt=attempt, trade=trade, reasons=reasons, picture=picture, now=now, stop=stop, price=price,
-                          hours_held=hours_held)
+        rec = self.submit(trigger=trigger, attempt=attempt, trade=trade, reasons=reasons, picture=picture, now=now, stop=stop, price=price)
         if rec is not None or trigger not in self.flights:
             return rec
         still_open, stop_now, price_now = recheck() if recheck is not None else (True, stop, price)
-        return self.collect(trigger, now=now, trade=trade, trade_open=still_open, stop_now=stop_now, price_now=price_now, hours_held=hours_held)
+        return self.collect(trigger, now=now, trade=trade, trade_open=still_open, stop_now=stop_now, price_now=price_now)
 
     def _write(self, rec: dict) -> dict:
         self.log.append(rec)

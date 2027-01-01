@@ -53,7 +53,7 @@ class Scripted:
 def setup(tmp_path, advisor=None, clock=None, cooldown=15, **ai):
     cfg = AIConfig(mode="mock", **ai)
     clock = clock or Clock()
-    layer = ad.DecisionLayer(cfg, tmp_path / "state", advisor or ad.MockAdvisor(cfg), lambda coin: Decimal("0.1"), 4.0, clock=clock, timer=clock,
+    layer = ad.DecisionLayer(cfg, tmp_path / "state", advisor or ad.MockAdvisor(cfg), lambda coin: Decimal("0.1"), clock=clock, timer=clock,
                              exit_fee_rate=0.0005, funding_state=lambda: dict(checked_until=T1.timestamp() * 1000, error=None))
     return tg.Manager(ManageConfig(cooldown_minutes=cooldown, pullback_without_atr=0.5), tmp_path / "state", None, decider=layer), layer
 
@@ -114,7 +114,7 @@ def test_mock_exits_on_weakness_only_in_profit_and_after_four_hours(tmp_path, mo
 
 def test_the_mock_answers_with_text_like_a_model_and_it_is_checked_like_any_other(tmp_path):
     cfg = AIConfig(mode="mock")
-    q = dict(trigger=TRG, reasons=[dict(type="milestone", milestone="M1")], stop=97.0, tick="0.1", min_hold_hours=4.0, breakeven=dict(ok=True, price=99.9),
+    q = dict(trigger=TRG, reasons=[dict(type="milestone", milestone="M1")], stop=97.0, tick="0.1", breakeven=dict(ok=True, price=99.9),
              picture=dict(position=dict(side="long", entry_price=100.03, hours_held=1.0), observed=dict(profit=0.011)))
     a = ad.MockAdvisor(cfg).ask(q)
     assert isinstance(a["text"], str) and json.loads(a["text"]) == dict(trigger=TRG, decision="UPDATE_STOP_LOSS", stop_price=100.0,
@@ -146,7 +146,7 @@ def test_a_mock_stop_too_close_to_the_price_is_rejected_like_any_other(tmp_path)
     ("not json at all", "bad_json"), ("", "bad_json"), (dict(decision="HOLD", stop_price=99.0), "contradiction"), (dict(decision="UPDATE_STOP_LOSS"), "contradiction"),
     (dict(decision="UPDATE_STOP_LOSS", stop_price=96.0), "stop_not_better"), (dict(decision="UPDATE_STOP_LOSS", stop_price=101.05), "off_grid"),
     (dict(decision="UPDATE_STOP_LOSS", stop_price=101.1), "stop_too_close"), (dict(decision="UPDATE_STOP_LOSS", stop_price=150.0), "stop_too_close"),
-    (dict(decision="EXIT"), "exit_too_early"), (dict(decision="BUY_MORE"), "bad_decision"), (dict(decision="HOLD", trigger="E-9:T1"), "old_answer"),
+    (dict(decision="BUY_MORE"), "bad_decision"), (dict(decision="HOLD", trigger="E-9:T1"), "old_answer"),
     (dict(decision="HOLD", reason=""), "bad_format"), ("[1, 2]", "bad_format"),
 ])
 def test_a_rejected_answer_keeps_the_confirmed_stop_and_is_not_asked_again(tmp_path, answer, code):
@@ -175,8 +175,8 @@ def test_an_answer_without_a_confirmed_stop_cannot_move_one(tmp_path):
 def test_the_trade_is_looked_at_again_when_the_answer_arrives(tmp_path):
     cfg, clock = AIConfig(mode="mock"), Clock()
     layer = ad.DecisionLayer(cfg, tmp_path / "state", Scripted(dict(decision="UPDATE_STOP_LOSS", stop_price=100.0), dict(decision="EXIT"), dict(decision="HOLD")),
-                             lambda c: Decimal("0.1"), 4.0, clock=clock, timer=clock)
-    kw = dict(trade=trade(sl=97.0), reasons=[], picture={}, now=T1, stop=97.0, price=102.0, hours_held=6.0)
+                             lambda c: Decimal("0.1"), clock=clock, timer=clock)
+    kw = dict(trade=trade(sl=97.0), reasons=[], picture={}, now=T1, stop=97.0, price=102.0)
     r = layer.evaluate(trigger="t:T1", attempt=1, recheck=lambda: (True, 98.0, 102.0), **kw)             # the stop changed while it was thinking
     assert (r["outcome"], r["code"], r["stop_kept"]) == ("rejected", "old_answer", 98.0)
     r = layer.evaluate(trigger="t:T2", attempt=1, recheck=lambda: (False, None, 102.0), **kw)            # the trade closed meanwhile
@@ -289,8 +289,8 @@ def test_a_restart_neither_asks_nor_records_a_second_time(tmp_path):
 def test_the_same_question_put_twice_is_answered_from_the_record(tmp_path):
     adv = Scripted(dict(decision="HOLD"), dict(decision="EXIT"))
     cfg, clock = AIConfig(mode="mock"), Clock()
-    layer = ad.DecisionLayer(cfg, tmp_path / "state", adv, lambda c: Decimal("0.1"), 4.0, clock=clock, timer=clock)
-    kw = dict(trigger=TRG, attempt=1, trade=trade(sl=97.0), reasons=[], picture={}, now=T1, stop=97.0, price=102.0, hours_held=6.0)
+    layer = ad.DecisionLayer(cfg, tmp_path / "state", adv, lambda c: Decimal("0.1"), clock=clock, timer=clock)
+    kw = dict(trigger=TRG, attempt=1, trade=trade(sl=97.0), reasons=[], picture={}, now=T1, stop=97.0, price=102.0)
     a, b = layer.evaluate(**kw), layer.evaluate(**kw)
     assert a == b and a["decision"] == "HOLD" and len(adv.asked) == 1 and len(decisions(tmp_path, None)) == 2
 
@@ -418,11 +418,11 @@ def test_the_layer_is_built_only_with_the_advisor_its_mode_names(tmp_path):
         def ask(self, request):
             raise AssertionError("an advisor the config did not ask for must never be asked")
     with pytest.raises(ValueError, match="never swapped"):
-        ad.DecisionLayer(AIConfig(mode="mock"), tmp_path, Other(), lambda c: None, 4.0)
+        ad.DecisionLayer(AIConfig(mode="mock"), tmp_path, Other(), lambda c: None)
     with pytest.raises(ValueError, match="never swapped"):
-        ad.DecisionLayer(AIConfig(mode="real"), tmp_path, ad.MockAdvisor(AIConfig()), lambda c: None, 4.0)
+        ad.DecisionLayer(AIConfig(mode="real"), tmp_path, ad.MockAdvisor(AIConfig()), lambda c: None)
     with pytest.raises(ValueError, match="only built in mock or real mode"):
-        ad.DecisionLayer(AIConfig(mode="off"), tmp_path, ad.MockAdvisor(AIConfig()), lambda c: None, 4.0)
+        ad.DecisionLayer(AIConfig(mode="off"), tmp_path, ad.MockAdvisor(AIConfig()), lambda c: None)
     assert not list(tmp_path.iterdir())
 
 

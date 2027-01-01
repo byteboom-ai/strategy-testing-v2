@@ -25,7 +25,7 @@ H4 = 4 * 3600 + 60
 def world(tmp_path, advisor=None, **ai):
     w = World(tmp_path)
     cfg = AIConfig(mode="mock", **ai)
-    w.layer = ad.DecisionLayer(cfg, tmp_path / "state", advisor or ad.MockAdvisor(cfg), lambda coin: Decimal("0.1"), 4.0, exit_fee_rate=0.0005,
+    w.layer = ad.DecisionLayer(cfg, tmp_path / "state", advisor or ad.MockAdvisor(cfg), lambda coin: Decimal("0.1"), exit_fee_rate=0.0005,
                                funding_state=lambda: dict(checked_until=w.now.timestamp() * 1000, error=None))
     w.manager.decider = w.layer
     w.ex.legs["1:BTC"]["fill_time"] = T0.isoformat()                     # the test rig stamps fills with the real clock; the trade was filled at T0
@@ -76,7 +76,7 @@ def test_an_accepted_exit_closes_nothing(tmp_path):
 
 
 @pytest.mark.parametrize("answer", ["garbage", dict(decision="UPDATE_STOP_LOSS", stop_price=40000.0), dict(decision="UPDATE_STOP_LOSS", stop_price=45499.9),
-                                    dict(decision="UPDATE_STOP_LOSS", stop_price=45010.05), dict(decision="EXIT"), RuntimeError("down"), TimeoutError()])
+                                    dict(decision="UPDATE_STOP_LOSS", stop_price=45010.05), RuntimeError("down"), TimeoutError()])
 def test_a_rejected_or_failed_answer_leaves_the_confirmed_stop_exactly_as_it_is(tmp_path, answer):
     w = world(tmp_path, Scripted(answer, answer))
     sent, stops = w.writes(), exchange_stops(w)

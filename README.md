@@ -59,8 +59,9 @@ their margin type there is Crossed, and the bot was tested with Isolated only. I
 | Take-profit | 3 x ATR from the entry price. The bot watches it and closes at the market; it is not an order on Binance |
 | After a HOLD from Claude | the bot calculates both again from the current price. Each moves only if that is better for the trade; the stop is never loosened |
 | Strategy exit signal | counts from 4 hours after the entry |
+| EXIT from Claude | at any time |
 | Time limit | 24 hours by default; the demo server runs without it (`V2_TIME_LIMIT=false`) |
-| New trade after an exit | possible from the next hour, if the signal is still there |
+| New trade after an exit | possible from the next hour, if the signal is still there. After an EXIT from Claude: from the strategy's next candle |
 | Daily loss limit | 2% of the account: no new trades until a person resumes. Open trades stay protected |
 
 ATR is the average size of a candle, measured on the strategy's own candles (1 day or 4 hours).

@@ -161,7 +161,7 @@ def test_one_question_per_trade_and_a_cap_on_how_many_are_out_at_once(tmp_path):
         e.m.step(T1 + i * 20 * SEC, ts, px(101.2 + i), True, None)            # more milestones arrive while the first questions are out
     assert len(hang.asked) == 3 and len(e.layer.flights) == 3 and len({f.trade["id"] for f in e.layer.flights.values()}) == 3
     assert "busy" in e.layer.deferred and len(lines(tmp_path, "ask")) == 3 and lines(tmp_path) == []
-    assert e.layer.evaluate(trigger="other:T9", attempt=1, trade=ts[0], reasons=[], picture={}, now=T1, stop=97.0, price=101.2, hours_held=1.0) is None
+    assert e.layer.evaluate(trigger="other:T9", attempt=1, trade=ts[0], reasons=[], picture={}, now=T1, stop=97.0, price=101.2) is None
     assert len(hang.asked) == 3                                               # a second question about a trade that already has one out: held back
 
 
@@ -181,7 +181,7 @@ def test_the_worker_gets_a_copy_and_holds_nothing_of_the_bot(tmp_path):
     (r,) = lines(tmp_path)
     assert got["thread"].startswith("advisor-") and threading.current_thread().name != got["thread"]
     assert [x["type"] for x in e.m.store.logged[TRG]["reasons"]] == ["milestone"]                 # the bot's own records were out of its reach
-    assert got["names"] == ["answer_format", "attempt", "breakeven", "estimate", "history", "hold", "min_hold_hours", "picture", "reasons", "rules", "sent_at",
+    assert got["names"] == ["answer_format", "attempt", "breakeven", "estimate", "history", "hold", "picture", "reasons", "rules", "sent_at",
                             "stop", "tick", "trade", "trigger"]
     assert r["outcome"] == "accepted" and r["stop_kept"] == 97.0 and r["trigger_reasons"] == ["milestone"] and e.trade["sl"] == 97.0
     assert "moved the stop from 97" in r["would_do"].replace("would move", "moved") and st["milestones"]["M1"]["state"] == "logged"
@@ -266,7 +266,7 @@ def world(tmp_path, advisor=None, **ai):
     w = World(tmp_path)
     cfg = AIConfig(mode="mock", **ai)
     w.reads = FxClient(w.fx)
-    w.layer = ad.DecisionLayer(cfg, tmp_path / "state", advisor or ad.MockAdvisor(cfg), lambda coin: Decimal("0.1"), 4.0,
+    w.layer = ad.DecisionLayer(cfg, tmp_path / "state", advisor or ad.MockAdvisor(cfg), lambda coin: Decimal("0.1"),
                                reader=sc.StopReader(w.reads), exit_fee_rate=0.0005,
                                safety=lambda: dict(halted=w.guard.halted() is not None, block=sc.safety_block(w.guard, lambda: w.m.last_reconcile)),
                                funding_state=lambda: dict(checked_until=w.now.timestamp() * 1000, error=None))
@@ -458,12 +458,12 @@ def test_the_only_modes_are_off_mock_and_real():
         with pytest.raises(ValueError):
             AIConfig.from_config(dict(mode=mode))
     with pytest.raises(ValueError):
-        ad.DecisionLayer(AIConfig(mode="off"), ROOT / "nowhere", ad.MockAdvisor(AIConfig()), lambda c: None, 4.0)
+        ad.DecisionLayer(AIConfig(mode="off"), ROOT / "nowhere", ad.MockAdvisor(AIConfig()), lambda c: None)
 
     class Real:
         name = "claude"
     with pytest.raises(ValueError):
-        ad.DecisionLayer(AIConfig(mode="mock"), ROOT / "nowhere", Real(), lambda c: None, 4.0)
+        ad.DecisionLayer(AIConfig(mode="mock"), ROOT / "nowhere", Real(), lambda c: None)
 
 
 @pytest.mark.parametrize("name, bad", [("max_in_flight", 0), ("max_in_flight", 21), ("max_stuck_workers", 0), ("max_stuck_workers", 2.5),

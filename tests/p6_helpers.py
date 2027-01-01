@@ -82,7 +82,7 @@ def setup6(tmp_path, *script, clock=None, cooldown=15, rows="match", t=None, exe
     e.rows = Rows([stop_row(e.trade)] if rows == "match" else rows, e.clock)
     e.state, e.funding = dict(halted=False, block=""), dict(checked_until=T1.timestamp() * 1000, error=None)
     e.advisor = real_advisor(e.provider, e.cfg)
-    e.layer = ad.DecisionLayer(e.cfg, tmp_path / "state", e.advisor, lambda coin: Decimal("0.1"), 4.0, clock=e.clock, timer=e.clock,
+    e.layer = ad.DecisionLayer(e.cfg, tmp_path / "state", e.advisor, lambda coin: Decimal("0.1"), clock=e.clock, timer=e.clock,
                                reader=sc.StopReader(e.rows, clock=e.clock, timer=e.clock), safety=lambda: dict(e.state), exit_fee_rate=0.0005,
                                funding_state=lambda: dict(e.funding))
     e.m = tg.Manager(ManageConfig(cooldown_minutes=cooldown, pullback_without_atr=0.5), tmp_path / "state", None, decider=e.layer)
@@ -188,13 +188,13 @@ def world6(tmp_path, *answers, execute=True, hold=None, mode="real", second_trad
         return dict(halted=w.guard.halted() is not None, reconcile_age=age,
                     block=sc.safety_block(w.guard, lambda: w.m.last_reconcile, lambda: age, w.cfg.reconcile_max_age_seconds))
     w.safety = safety
-    w.layer = ad.DecisionLayer(w.cfg, tmp_path / "state", w.said, lambda coin: Decimal("0.1"), 4.0, reader=sc.StopReader(w.reads), exit_fee_rate=0.0005,
+    w.layer = ad.DecisionLayer(w.cfg, tmp_path / "state", w.said, lambda coin: Decimal("0.1"), reader=sc.StopReader(w.reads), exit_fee_rate=0.0005,
                                safety=lambda: w.safety(), funding_state=lambda: dict(checked_until=w.now.timestamp() * 1000, error=None))
     w.watch = act.ClockWatch(w.time)
     w.watch.sample()
     w.manager.decider = w.layer
     w.actor = act.Actor(w.cfg, tmp_path / "state", w.ex, w.layer, safety=lambda: w.safety(), clock_watch=w.watch,
-                        price_of=lambda symbol: w.client.price, min_hold_hours=4.0, armed=lambda: True) if w.cfg.acts else None
+                        price_of=lambda symbol: w.client.price, armed=lambda: True) if w.cfg.acts else None
     w.m.actor = w.actor
     w.hold = None
     if hold is not None:

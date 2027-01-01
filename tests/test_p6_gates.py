@@ -148,7 +148,7 @@ def test_an_actor_handed_a_mock_decision_refuses_it(tmp_path):
         (r,) = records(folder)
         cfg = AIConfig(mode=run_mode, execute=True)
         actor = act.Actor(cfg, folder / "state", w.ex, w.layer, safety=lambda: w.safety(), clock_watch=w.watch, price_of=lambda s: w.client.price,
-                          min_hold_hours=4.0, armed=lambda: True)
+                          armed=lambda: True)
         w.layer.log.logged[r["id"]] = dict(r, act=True, actionable=True)       # as if everything else had marked it for acting
         w.layer.outbox.append(r["id"])
         n = len(w.writes())

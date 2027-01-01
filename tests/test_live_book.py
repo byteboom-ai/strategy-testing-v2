@@ -216,3 +216,38 @@ def test_state_is_written_atomically_and_is_valid_json(tmp_path):
     assert not (tmp_path / "s.tmp").exists()
     s = json.loads((tmp_path / "s.json").read_text())
     assert "1:BTC" in s["positions"] and s["processed"]
+
+
+# ====================================================================== after an exit decided by Claude
+def at(b, now, candle_open, tf="1d", w=1.0):
+    """One evaluation with the signal of the candle that opened at `candle_open`."""
+    b.step(now, [proven(1, "S1", tf, {"BTC": w}, {"BTC": 100.0}, candle_open)], {"BTC": 1000.0}, {}, prices_ok=True)
+
+
+@pytest.mark.parametrize("tf, hours", [("4h", 4), ("1d", 24)])
+def test_after_claudes_exit_the_trade_waits_for_the_strategys_next_candle(tmp_path, tf, hours):
+    step = pd.Timedelta(hours=hours)
+    old = T0.floor(step) - step                                 # the newest closed candle at T0
+    b = book(tmp_path)
+    at(b, T0, old, tf)
+    assert b.close_by_decision("1:BTC", T0 + pd.Timedelta(minutes=20), 990.0, "ai") and not b.positions
+    at(b, T0.floor("1h") + H, old, tf)                          # the next hour, the same candle: the signal Claude has just judged
+    assert not b.positions
+    b = book(tmp_path)                                          # a restart does not forget it
+    at(b, old + 2 * step - pd.Timedelta(seconds=1), old, tf)
+    assert not b.positions
+    at(b, old + 2 * step + pd.Timedelta(minutes=1), old + step, tf)
+    assert "1:BTC" in b.positions                               # a candle closed after the exit and the strategy still wants the trade
+
+
+def test_the_wait_belongs_to_that_trade_and_to_claudes_exits_only():
+    b = book()
+    old = T0.floor("1D") - pd.Timedelta(days=1)
+    at(b, T0, old)
+    assert b.close_by_person("1:BTC", T0 + pd.Timedelta(minutes=20), 990.0)
+    at(b, T0.floor("1h") + H, old)
+    assert "1:BTC" in b.positions                               # a person's close: from the next hour, as after a stop-loss
+    assert b.close_by_decision("1:BTC", T0.floor("1h") + H + pd.Timedelta(minutes=5), 990.0, "ai")
+    later = T0.floor("1h") + 3 * H
+    b.step(later, [sig(1.0, sid=2)], {"BTC": 1000.0}, {}, prices_ok=True)
+    assert set(b.positions) == {"2:BTC"}                        # another strategy on the same coin is not held back

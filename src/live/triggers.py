@@ -471,12 +471,11 @@ class Manager:
         if self.decider is None or not st["to_decide"]:
             return
         seen = px is not None and px > 0
-        args = dict(now=now, hours_held=(now - _ts(st["fill_time"])).total_seconds() / 3600)
         try:
             waiting = self.decider.waiting_for(t["id"])
             if waiting is not None:                                  # asked in an earlier cycle: is the answer there?
                 q = next((q for q in st["to_decide"] if q["trigger"] == waiting), None)
-                rec = self.decider.collect(waiting, trade=t, trade_open=True, stop_now=confirmed_stop(t), price_now=float(px) if seen else None, **args)
+                rec = self.decider.collect(waiting, trade=t, trade_open=True, stop_now=confirmed_stop(t), price_now=float(px) if seen else None, now=now)
             elif only_collect:
                 return
             else:
@@ -496,7 +495,7 @@ class Manager:
                     q["reasons"] = [r for x in first for r in x["reasons"] if not (r.get("id") in seen_ids or seen_ids.add(r.get("id")))]
                 rec = self.decider.evaluate(trigger=q["trigger"], attempt=q["attempt"], trade=t, reasons=q["reasons"],
                                             picture=dict(self._picture(st, t, now, px, ind, df), context=self._context(t, now)),
-                                            stop=confirmed_stop(t), price=float(px) if seen else None, **args)
+                                            stop=confirmed_stop(t), price=float(px) if seen else None, now=now)
             self.decider.error = ""
         except Exception as e:  # noqa: BLE001   (the recorder of decisions broke: tracking and triggers go on, the question stays owed)
             self.decider.error = redact(f"{type(e).__name__}: {e}")[:200]
@@ -517,8 +516,7 @@ class Manager:
             if fl.trade["id"] in live:
                 continue
             try:
-                self.decider.collect(trigger, now=now, trade=None, trade_open=False, stop_now=None, price_now=None,
-                                     hours_held=(now - _ts(fl.trade["fill_time"])).total_seconds() / 3600)
+                self.decider.collect(trigger, now=now, trade=None, trade_open=False, stop_now=None, price_now=None)
             except Exception as e:  # noqa: BLE001
                 self.decider.error = redact(f"{type(e).__name__}: {e}")[:200]
 

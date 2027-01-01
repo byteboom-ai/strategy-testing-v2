@@ -85,11 +85,11 @@ def _fields(obj: dict, max_reason: int) -> tuple[str, Decimal | None, str]:
 
 
 def check(text, *, trigger: str, direction: int, sent_at: float, now: float, trade_open: bool, stop_at_request, stop_now, price_now,
-          hours_held: float, tick, min_hold_hours: float, max_age: float, min_gap: float, max_reason: int, elapsed: float | None = None) -> dict:
+          tick, max_age: float, min_gap: float, max_reason: int, elapsed: float | None = None) -> dict:
     """Judge one answer.
 
     trigger / sent_at / stop_at_request   what was asked: the trigger id, when (seconds), and the confirmed stop at that moment
-    now / trade_open / stop_now / price_now / hours_held   the trade as it is at this moment. stop_now is the stop CONFIRMED on Binance
+    now / trade_open / stop_now / price_now   the trade as it is at this moment. stop_now is the stop CONFIRMED on Binance
                                           (None = no confirmed stop); price_now is the current Binance DEMO price (None = not known)
     tick                                  the exchange's price step for this coin (Decimal; None = not known)
     elapsed                               seconds since the question was sent by the STOPWATCH (time.monotonic), or None. The wall clock
@@ -114,8 +114,6 @@ def check(text, *, trigger: str, direction: int, sent_at: float, now: float, tra
             raise _Bad("old_answer", "the trade is no longer open")
         if stop_at_request != stop_now:
             raise _Bad("old_answer", "the confirmed stop changed after the question was asked")
-        if decision == EXIT and not hours_held >= min_hold_hours:
-            raise _Bad("exit_too_early", f"an exit by judgement is allowed after {min_hold_hours:g} hours; the trade is {hours_held:.2f} hours old")
         if decision == UPDATE:
             if stop_now is None:
                 raise _Bad("no_confirmed_stop", "there is no confirmed stop on Binance to compare with")

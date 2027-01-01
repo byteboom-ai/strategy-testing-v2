@@ -129,6 +129,15 @@ def test_signal_from_after_the_start_on_a_fresh_candle_is_eligible(tmp_path):
     assert "FRESH and eligible" in row(m.build_snapshot(), 9)["eligibility"]
 
 
+def test_a_trade_claude_closed_is_shown_as_waiting_for_the_next_candle_not_as_eligible(tmp_path):
+    ex, fx, g = open_trade(tmp_path)
+    ex.book.closed.append(dict(key="9:ETH", reason="ai", exit_time="2026-12-22T12:03:00+00:00"))
+    m = monitor(tmp_path, ex, g, fx, feed=_FreshFeed(), now=pd.Timestamp("2026-12-22 12:05", tz="UTC"))
+    set_signal(m, 9, "ETH", pd.Timestamp("2026-12-22 12:00", tz="UTC"))
+    e = row(m.build_snapshot(), 9)["eligibility"]
+    assert "Claude closed this trade" in e and "22 Dec 16:00 UTC" in e and "FRESH" not in e
+
+
 def test_stale_feed_halt_and_unrecovered_state_each_give_their_own_reason(tmp_path):
     ex, fx, g = open_trade(tmp_path)
     m = monitor(tmp_path, ex, g, fx, feed=_NoFeed(), now=pd.Timestamp("2026-12-22 12:05", tz="UTC"))

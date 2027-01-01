@@ -276,7 +276,7 @@ def test_no_trade_is_extended_past_the_absolute_maximum(tmp_path):
 
 # ====================================================================== restarts, and "never again"
 def restart_hold(w, tmp_path, cfg=HOLD_ON):
-    layer = ad.DecisionLayer(w.cfg, tmp_path / "state", Said(), w.layer.tick_of, 4.0, reader=w.layer.reader, exit_fee_rate=0.0005,
+    layer = ad.DecisionLayer(w.cfg, tmp_path / "state", Said(), w.layer.tick_of, reader=w.layer.reader, exit_fee_rate=0.0005,
                              safety=lambda: w.safety(), funding_state=w.layer.funding_state)
     hold = ext.HoldPolicy(cfg, tmp_path / "state", normal_limit_hours=24.0, trades=lambda: tg.trades_from_legs(w.ex.legs), decider=layer,
                           safety=lambda: w.safety(), clock_ok=lambda: w.watch.view(2.0, 120.0))

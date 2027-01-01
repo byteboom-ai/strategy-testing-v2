@@ -30,7 +30,7 @@ def ids(tmp_path):
 
 
 def ask(e, trigger="x:T1", attempt=1, now=T1, **over):
-    kw = dict(trade=e.trade, reasons=[], picture={}, now=now, stop=97.0, price=102.0, hours_held=1.0)
+    kw = dict(trade=e.trade, reasons=[], picture={}, now=now, stop=97.0, price=102.0)
     return e.layer.evaluate(trigger=trigger, attempt=attempt, **dict(kw, **over))
 
 
@@ -298,11 +298,11 @@ def test_one_decision_gives_at_most_one_actionable_record_whatever_is_repeated(t
     e = setup5(tmp_path, adv)
     look(e, T1, 101.2)
     first = (tmp_path / "state" / tk.DECISION_FILE).read_bytes()
-    kw = dict(trigger=TRG, trade=e.trade, reasons=[], picture={}, now=T1 + MIN, stop=97.0, price=101.2, hours_held=1.0)
+    kw = dict(trigger=TRG, trade=e.trade, reasons=[], picture={}, now=T1 + MIN, stop=97.0, price=101.2)
     for _ in range(3):
         again = e.layer.evaluate(attempt=1, **kw)
         assert again["id"] == f"{TRG}:D1" and again["actionable"] is True
-        assert e.layer.collect(TRG, now=T1 + MIN, trade=e.trade, trade_open=True, stop_now=97.0, price_now=101.2, hours_held=1.0)["id"] == f"{TRG}:D1"
+        assert e.layer.collect(TRG, now=T1 + MIN, trade=e.trade, trade_open=True, stop_now=97.0, price_now=101.2)["id"] == f"{TRG}:D1"
     for k in range(1, 4):
         e = setup5(tmp_path, adv)
         look(e, T1 + k * H, 101.2)

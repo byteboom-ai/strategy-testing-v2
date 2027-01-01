@@ -472,6 +472,8 @@ class Monitor:
                     f"not traded. Earliest entry: candle closing {nxt:%d %b %H:%M} UTC, if still ON")
         if closes != last_boundary(now, st.timeframe) or not self.feed.candles_fresh(st.timeframe):
             return "not fresh: waiting for the next candle"
+        if ex.book.waits_after_ai_exit(f"{st.id}:{coin}", closes):
+            return f"waiting: Claude closed this trade. It can open again after the candle closing {nxt:%d %b %H:%M} UTC, if the signal is still ON"
         return "FRESH and eligible: an order is sent on the next cycle (if armed limits allow)"
 
     def _strategy_rows(self, now) -> list[dict]:

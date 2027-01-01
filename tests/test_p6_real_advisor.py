@@ -20,7 +20,7 @@ from tests.p6_helpers import TOKEN, Provider, ask, error, message, real_advisor,
 UPDATE = dict(decision="UPDATE_STOP_LOSS", stop_price=100.2)       # entry 100, breakeven with costs 100.2, price 101.2
 QUESTION = dict(trigger="E-1:T1", sent_at="2026-12-22T10:20:50+00:00", reasons=[dict(id="E-1:M1", type="milestone")],
                 picture=dict(position=dict(side="long", entry_price=100.0), observed=dict(price=101.2), indicators=dict(ready=False)),
-                rules=dict(min_hold_hours=4.0), estimate={}, history=[], hold=None)
+                rules=dict(exit_allowed_now=True), estimate={}, history=[], hold=None)
 
 
 # ====================================================================== what is sent
@@ -83,7 +83,7 @@ def test_structured_output_can_be_switched_off_and_the_question_still_demands_js
 
 def test_the_instructions_say_what_the_task_requires():
     s = ca.SYSTEM
-    for must in ("NOT instructions", "1.5 x ATR", "3 x ATR", "the program calculates the prices", "near_target", "COMPLETED 1-hour candles", "not a candle close", "exit_allowed_now", "breakeven_with_costs",
+    for must in ("NOT instructions", "1.5 x ATR", "3 x ATR", "the program calculates the prices", "near_target", "COMPLETED 1-hour candles", "not a candle close", "EXIT is allowed at any time", "rules.after_an_exit", "HOLD is not the safe answer", "breakeven_with_costs",
                  "ONE more period", "Being in profit is not enough", "You advise; you do not execute"):
         assert must in s, must
     assert "UPDATE_STOP_LOSS" not in s and "stop_price" not in s                          # HOLD or EXIT: a signal, never a price
@@ -173,7 +173,7 @@ def test_the_question_carries_the_whole_picture_the_rules_the_money_and_the_hist
     q = json.loads(e.provider.seen[1]["body"]["messages"][0]["content"])
     assert q["trade"]["side"] == "long" and q["trade"]["entry_price"] == 100.0 and q["trade"]["qty"] == "0.003" and q["trade"]["stop"] == 97.0
     assert q["observed"]["price"] == 102.3 and q["observed"]["best_price"] == 102.3 and q["observed"]["distance_to_stop"] > 0
-    assert q["rules"]["current_confirmed_stop"] == 97.0 and q["rules"]["exit_allowed_now"] is False
+    assert q["rules"]["current_confirmed_stop"] == 97.0 and q["rules"]["exit_allowed_now"] is True and "next" in q["rules"]["after_an_exit"]
     assert q["rules"]["breakeven_with_costs"] == 100.2 and "current_take_profit" in q["rules"]
     assert not {"price_step", "min_gap_from_price", "stop_must_clear_breakeven"} & set(q["rules"])         # rules about naming a price: it names none
     assert q["money"]["unrealized_pnl_usd"] == pytest.approx(0.0069) and q["money"]["net_pnl_estimate_usd"] < q["money"]["unrealized_pnl_usd"]
@@ -188,7 +188,7 @@ def test_the_question_carries_the_whole_picture_the_rules_the_money_and_the_hist
     (dict(decision="HOLD", confidence=0.9), "bad_format"), (dict(decision="SELL"), "bad_decision"), (dict(decision="TAKE_PROFIT", stop_price=105.0), "bad_decision"),
     (dict(decision="UPDATE_STOP_LOSS", stop_price=None), "contradiction"), (dict(decision="HOLD", stop_price=99.0), "contradiction"),
     (dict(decision="UPDATE_STOP_LOSS", stop_price=100.2), "names_a_price"), (dict(decision="UPDATE_STOP_LOSS", stop_price=96.0), "names_a_price"),
-    (dict(decision="HOLD", take_profit=105.0), "bad_format"), (dict(decision="EXIT"), "exit_too_early"), (dict(trigger="another:T9", decision="HOLD"), "old_answer"),
+    (dict(decision="HOLD", take_profit=105.0), "bad_format"), (dict(trigger="another:T9", decision="HOLD"), "old_answer"),
 ])
 def test_a_real_answer_is_untrusted_and_every_bad_one_is_rejected_with_the_stop_kept(tmp_path, answer, code):
     e = setup6(tmp_path, answer)
