@@ -55,7 +55,7 @@ max_output_tokens = 3000        # thinking and answer together; also the worst c
 structured_output = true        # ask the provider to hold the answer to the JSON format (Python checks it again in any case)
 price_in_per_mtok = 4.0         # USD per million input tokens of the model above, for the cost record. Change it with the model
 price_out_per_mtok = 20.0       # USD per million output tokens
-daily_budget_usd = 1.0          # no question is sent once today's recorded cost plus the worst case of that question would pass this
+daily_budget_usd = 15.0         # no question is sent once today's recorded cost plus the worst case of that question would pass this
 max_calls_per_trade_per_day = 10    # hard limit of questions about one trade in one UTC day (never above 10)
 target_calls_per_trade_per_day = 6  # from this many on, only important triggers are asked about (milestone, pullback, adverse move,
                                     # near the stop, holding-time review)

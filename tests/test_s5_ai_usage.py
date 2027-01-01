@@ -21,7 +21,7 @@ from tests.test_live_demo import settings
 from tests.test_live_orders import arm
 
 ROOT = Path(__file__).resolve().parents[1]
-CFG = AIConfig.from_config(dict(st.load_config(ROOT / "config" / "v2.toml")["ai"], mode="real"))      # the shipped limits (1 USD a day, 45 s, ...)
+CFG = AIConfig.from_config(dict(st.load_config(ROOT / "config" / "v2.toml")["ai"], mode="real"))      # the shipped limits (15 USD a day, 45 s, ...)
 
 
 def sized(tin, tout, stop_reason="end_turn"):
@@ -97,7 +97,7 @@ def test_without_a_log_there_is_nothing_to_measure_and_the_report_says_so(tmp_pa
 # ====================================================================== judging: enough data, and which limits came close
 def test_what_the_settings_allow_on_paper():
     p = au.on_paper(AIConfig.from_config(st.load_config()["ai"]))
-    assert p["worst_answer_usd"] == pytest.approx(0.06) and p["questions_per_day_at_worst"] == 16 and (p["budget"], p["cap"], p["target"]) == (1.0, 10, 6)
+    assert p["worst_answer_usd"] == pytest.approx(0.06) and p["questions_per_day_at_worst"] == 250 and (p["budget"], p["cap"], p["target"]) == (15.0, 10, 6)
 
 
 @pytest.mark.parametrize("records,ok", [(enough(29), False), (enough(30), True), ([rec(i, trade=f"T{i % 3}") for i in range(40)], False),
@@ -117,7 +117,7 @@ def test_usage_far_from_every_limit_gives_no_reason_to_raise_anything():
 
 @pytest.mark.parametrize("extra,named", [
     ([held_back(1, "budget")], "the daily budget"),
-    ([rec(100 + i, tin=35000, tout=300, trade=f"Z{i}") for i in range(5)], "the daily budget"),           # that day: 0.89 USD of 1.0
+    ([rec(100 + i, tin=35000, tout=300, trade=f"Z{i}") for i in range(84)], "the daily budget"),          # that day: 12.5 USD of 15
     ([rec(200 + i, trade="BUSY", day="2026-12-01") for i in range(10)], "the questions per trade per day"),
     ([held_back(2, "call_cap")], "the questions per trade per day"),
     ([rec(300, tout=2400)], "the answer length"),
@@ -178,7 +178,7 @@ def test_the_shipped_settings_still_have_the_ai_off_and_now_the_extension_too():
     ai, hold = AIConfig.from_config(conf["ai"]), HoldConfig.from_config(conf["hold"], normal_limit=24.0)
     assert ai.mode == "off" and ai.execute is False and ai.acts is False
     assert conf["hold"]["extension_enabled"] is False and hold.extension_enabled is False and hold == HoldConfig()
-    assert (ai.daily_budget_usd, ai.max_output_tokens, ai.max_calls_per_trade_per_day, ai.timeout_seconds) == (1.0, 3000, 10, 45.0)       # not raised
+    assert (ai.daily_budget_usd, ai.max_output_tokens, ai.max_calls_per_trade_per_day, ai.timeout_seconds) == (15.0, 3000, 10, 45.0)      # only the budget was raised (1 January 2027)
 
 
 # ====================================================================== the script

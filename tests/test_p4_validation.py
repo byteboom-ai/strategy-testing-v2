@@ -203,7 +203,7 @@ def test_the_shipped_config_is_off_with_the_documented_numbers():
 
     c = AIConfig.from_config(load_config()["ai"])
     assert c.mode == "off" and c.execute is False and c.min_stop_gap == 0.002 and c.max_answer_age_seconds == 60
-    assert c.daily_budget_usd == 1.0 and c.timeout_seconds == 45 and c.max_calls_per_trade_per_day == 10 and c.stop_must_clear_breakeven is True
+    assert c.daily_budget_usd == 15.0 and c.timeout_seconds == 45 and c.max_calls_per_trade_per_day == 10 and c.stop_must_clear_breakeven is True
     assert dataclasses.replace(c, daily_budget_usd=2.0, timeout_seconds=20.0) == AIConfig(mode="off")       # everything else is the built-in default
 
 

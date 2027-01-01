@@ -73,7 +73,7 @@ ATR is the average size of a candle, measured on the strategy's own candles (1 d
 * **What it sees:** the trade, the strategy and its reasons, indicators on 1-hour and 4-hour candles, BTC, the other open trades, the account and its own earlier answers.
 * **What it may say:** HOLD or EXIT, with a reason. An answer that names a price is thrown away.
 * **What it cannot do:** open a trade, choose a price or size, or reach Binance. It never gets a Binance key.
-* **Limits:** 15 minutes between questions about one trade, 10 questions per trade per day, 1 USD per day (`[ai]` in [config/v2.toml](config/v2.toml)).
+* **Limits:** 15 minutes between questions about one trade, 10 questions per trade per day, 15 USD per day (`[ai]` in [config/v2.toml](config/v2.toml)).
 * **If it does not answer:** nothing changes. Stop-loss, take-profit and strategy exits go on as usual.
 
 It can be reached with an API credential, or with a Claude subscription through the Claude Code program (`V2_AI_PROVIDER=claude_code`).

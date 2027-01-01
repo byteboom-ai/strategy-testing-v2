@@ -760,6 +760,11 @@ See `tests/test_s4_hold_study.py`.
 The limits around the advisor are first values: 1 USD per day, at most 10 questions per trade per day (only important ones from
 the 6th), answers of at most 3,000 tokens, 45 seconds per answer. None of them is raised on a guess.
 
+**1 January 2027: the daily budget is 15 USD (owner's choice).** On 31 December the 1 USD was used up at about 16:15 UTC and Claude was not
+asked again until midnight. One question is counted at 0.08 to 0.09 USD at most (measured on built examples), and 12 trades were open at
+some time that day, so 10 questions for each of them come to about 11 USD at the very most. At 15 USD the limit per trade is what
+normally ends the questions, and the budget is the stop behind it. The other limits are unchanged.
+
 `python scripts/ai_usage_report.py` (`src/live/ai_usage.py`) reads `state_v2/decisions.jsonl`, where the bot records every
 question it sent, and shows:
 

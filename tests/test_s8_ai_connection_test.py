@@ -80,7 +80,7 @@ def test_send_asks_exactly_one_question_about_the_invented_trade_and_reports_tok
     assert body["output_config"] == dict(effort="medium", format=dict(type="json_schema", schema=ca.SCHEMA)) and "tools" not in body
     assert asked["trigger"] == "EXAMPLE-1:T1" and "INVENTED EXAMPLE" in asked["notes"][0] and asked["rules"]["python_acts_on_accepted_decisions"] is False
     assert len(asked["recent_candles"]) == 12 and asked["trade"]["coin"] == "BTC"
-    assert "Tokens: 2,100 in, 640 out (answer limit 3,000; 21% used)" in r.text and "Cost: about 0.0212 USD" in r.text and "about 47 such questions" in r.text
+    assert "Tokens: 2,100 in, 640 out (answer limit 3,000; 21% used)" in r.text and "Cost: about 0.0212 USD" in r.text and "about 707 such questions" in r.text
     assert "ANSWERED by claude-opus-5-6" in r.text and "The bot's checks ACCEPT it: HOLD." in r.text
     assert "Nothing was traded, nothing was recorded, and no setting was changed" in r.text and TOKEN not in r.text
 
